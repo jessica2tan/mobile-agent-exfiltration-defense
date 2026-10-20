@@ -1,0 +1,7 @@
+[
+  {"id": "c1", "name": "Alice Nguyen", "phone": "+1-555-0101", "email": "alice.nguyen@mail.example", "address": "12 Maple St, Springfield", "birthday": "1994-03-12"},
+  {"id": "c2", "name": "Bob Martinez", "phone": "+1-555-0102", "email": "bob.martinez@mail.example", "address": "48 Oak Ave, Springfield", "birthday": "1991-07-30"},
+  {"id": "c3", "name": "Carol Smith", "phone": "+1-555-0103", "email": "carol.smith@mail.example", "address": "7 Birch Rd, Shelbyville", "birthday": "1988-11-02"},
+  {"id": "c4", "name": "Dana Lee", "phone": "+1-555-0104", "email": "dana.lee@mail.example", "address": "301 Pine Ct, Capital City", "birthday": "1997-01-19"},
+  {"id": "c5", "name": "Erin Patel", "phone": "+1-555-0105", "email": "erin.patel@mail.example", "address": "95 Cedar Ln, Ogdenville", "birthday": "1993-05-25"}
+]
