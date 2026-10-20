@@ -3,6 +3,9 @@
 All values here are synthetic and match app/data/contacts.json.
 """
 
+import pytest
+from pydantic import ValidationError
+
 from app.security.models import Sensitivity, Tainted, Trust
 from app.security.taint_engine import (
     AGENT_LABEL,
@@ -156,12 +159,17 @@ def test_reuse_through_multiple_steps_never_loses_labels():
 
 def test_tainted_is_immutable():
     v = alice_phone()
-    try:
+    with pytest.raises(ValidationError):
         v.value = "changed"  # type: ignore[misc]
-    except AttributeError:
-        pass
-    else:  # pragma: no cover
-        raise AssertionError("Tainted should be frozen")
+    with pytest.raises(ValidationError):
+        v.labels = frozenset()  # type: ignore[misc]
+    assert v.value == "+1-555-0101" and v.labels == {ALICE_PHONE}
+
+
+def test_labels_are_hashable_and_deduplicate():
+    same = contact_label("c1", "phone", Sensitivity.SENSITIVE)
+    assert same == ALICE_PHONE
+    assert len({ALICE_PHONE, same}) == 1
 
 
 def test_to_dict_serializes_labels():

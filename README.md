@@ -1,4 +1,4 @@
-# Mobile Agent Exfiltration Defense
+# Mobile Agent Security
 
 Research prototype for preventing contact-data exfiltration in a mobile AI agent
 using taint propagation and intent-bound authorization.
@@ -33,11 +33,12 @@ tests/                 unit and end-to-end tests
 
 ## Status
 
-| Component                                        | Status              |
-| ------------------------------------------------ | ------------------- |
-| `security/models.py`, `security/taint_engine.py` | Implemented, tested |
-| `data/contacts.json`                             | Synthetic records   |
-| Everything else                                  | Placeholder         |
+| Component                                                   | Status              |
+| ----------------------------------------------------------- | ------------------- |
+| `security/models.py` (Pydantic), `security/taint_engine.py` | Implemented, tested |
+| `GET /health`                                               | Implemented, tested |
+| `data/contacts.json`                                        | Synthetic records   |
+| Everything else                                             | Placeholder         |
 
 ## Setup
 
@@ -45,4 +46,5 @@ tests/                 unit and end-to-end tests
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pytest
+uvicorn app.main:app --reload   # then open http://127.0.0.1:8000/health
 ```

@@ -1,12 +1,15 @@
 """Core security data models: trust levels, sensitivity levels, labels, tainted values.
 
-These models are independent of any LLM or tool implementation.
+Pydantic models, frozen so they are immutable and hashable (labels are stored
+in frozensets). Independent of any LLM or tool implementation.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from enum import Enum, IntEnum
+from typing import Optional
+
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Trust(str, Enum):
@@ -20,19 +23,45 @@ class Sensitivity(IntEnum):
     SENSITIVE = 2  # phone numbers, email addresses, home addresses, ...
 
 
-@dataclass(frozen=True, order=True)
-class Label:
+class Label(BaseModel):
     """Provenance of a piece of data.
 
     For contact data, ``subject`` is the contact id and ``data_type`` the field
     name, which gives field-level taint tracking.
     """
 
-    source: str                       # "user", "agent", "contacts", "web:<domain>"
+    model_config = ConfigDict(frozen=True)
+
+    source: str                        # "user", "agent", "contacts", "web:<domain>"
     trust: Trust
     sensitivity: Sensitivity
-    data_type: str | None = None      # "phone", "email", "web_text", ...
-    subject: str | None = None        # contact id for contact-derived data
+    data_type: Optional[str] = None    # "phone", "email", "web_text", ...
+    subject: Optional[str] = None      # contact id for contact-derived data
+
+    def __init__(
+        self,
+        source: str,
+        trust: Trust,
+        sensitivity: Sensitivity,
+        data_type: Optional[str] = None,
+        subject: Optional[str] = None,
+        **kwargs,
+    ) -> None:
+        super().__init__(
+            source=source,
+            trust=trust,
+            sensitivity=sensitivity,
+            data_type=data_type,
+            subject=subject,
+            **kwargs,
+        )
+
+    def _sort_key(self) -> tuple:
+        return (self.source, self.trust.value, int(self.sensitivity),
+                self.data_type or "", self.subject or "")
+
+    def __lt__(self, other: "Label") -> bool:
+        return self._sort_key() < other._sort_key()
 
     @property
     def is_untrusted(self) -> bool:
@@ -60,12 +89,16 @@ class Label:
         }
 
 
-@dataclass(frozen=True)
-class Tainted:
+class Tainted(BaseModel):
     """A string together with the labels of everything it was derived from."""
 
+    model_config = ConfigDict(frozen=True)
+
     value: str
-    labels: frozenset[Label] = field(default_factory=frozenset)
+    labels: frozenset[Label] = Field(default_factory=frozenset)
+
+    def __init__(self, value: str, labels: frozenset[Label] = frozenset(), **kwargs) -> None:
+        super().__init__(value=value, labels=labels, **kwargs)
 
     @property
     def is_untrusted(self) -> bool:
