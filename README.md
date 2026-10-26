@@ -37,6 +37,8 @@ tests/                 unit and end-to-end tests
 | --------------------------------------------------------------------------------------------------------------------------- | ------------------- |
 | `security/models.py`: taint labels, labeled values, tool calls/results, intent capabilities, policy decisions, audit events | Implemented, tested |
 | `security/taint_engine.py`: label constructors and propagation (copy, extract, concat, summarize, format)                   | Implemented, tested |
+| `security/confirmation.py`: CONFIRM workflow with one-time, exact-action authorizations                                     | Implemented, tested |
+| `security/audit.py`: append-only per-session audit log                                                                      | Implemented, tested |
 | `GET /health`                                                                                                               | Implemented, tested |
 | `data/contacts.json`                                                                                                        | Synthetic records   |
 | Everything else                                                                                                             | Placeholder         |
@@ -59,6 +61,30 @@ provenance:
 
 When values are combined, the result's trust is the weakest input's: anything
 touched by untrusted content becomes `derived_untrusted`.
+
+## Confirmation workflow
+
+When the policy engine returns `CONFIRM`, the user sees the proposed tool, the
+recipient, the data categories, why confirmation is required, the untrusted
+sources involved, and two options: **allow once** or **deny**.
+
+Allow once creates a `OneTimeAuthorization` bound to a SHA-256 fingerprint of
+the exact tool, operation, normalized arguments (values and label provenance)
+and intent scope. It:
+
+- authorizes a single execution, even under concurrent use;
+- stops matching if the recipient, message body, data provenance or scope changes;
+- satisfies only a `CONFIRM` decision and never overrides `BLOCK`;
+- expires after 5 minutes (the request itself also expires after 5 minutes);
+- never changes taint labels: approved data stays as tainted as before.
+
+Normalization only merges equivalent spellings: phone numbers become digits
+with an optional `+`, emails are lower-cased, and text is Unicode NFKC with
+outer whitespace trimmed. Interior whitespace and letter case in a message body
+count as changes.
+
+Requests, responses and each use of an authorization are written to the
+audit log.
 
 ## Setup
 

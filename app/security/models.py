@@ -312,6 +312,104 @@ class PolicyDecision(_Frozen):
 
 
 # ---------------------------------------------------------------------------
+# User confirmation of CONFIRM decisions
+# ---------------------------------------------------------------------------
+
+
+class ConfirmationChoice(str, Enum):
+    ALLOW_ONCE = "allow_once"
+    DENY = "deny"
+
+
+CONFIRMATION_OPTIONS: tuple[ConfirmationChoice, ...] = (ConfirmationChoice.ALLOW_ONCE, ConfirmationChoice.DENY)
+
+
+class ConfirmationRequest(_Frozen):
+    """What the user is shown before approving a CONFIRM decision.
+
+    ``action_fingerprint`` binds the request to the exact tool, operation,
+    normalized arguments (with their labels) and intent scope.
+    """
+
+    request_id: str = Field(default_factory=_new_id)
+    call_id: str
+    scope_id: str
+    proposed_tool: ToolName
+    operation: str
+    recipient: Optional[str] = None                         # None for tools with no destination
+    data_categories: list[Sensitivity] = Field(min_length=1)
+    reasons: list[str] = Field(min_length=1)                 # why confirmation is required
+    violated_rules: list[str] = Field(min_length=1)
+    untrusted_sources: list[str] = Field(default_factory=list)
+    options: list[ConfirmationChoice] = Field(default_factory=lambda: list(CONFIRMATION_OPTIONS))
+    action_fingerprint: str = Field(min_length=64, max_length=64)
+    created_at: datetime
+    expires_at: datetime
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ConfirmationRequest":
+        _check_operation(self.proposed_tool, self.operation)
+        if tuple(self.options) != CONFIRMATION_OPTIONS:
+            raise ValueError("options must be exactly [allow_once, deny]")
+        if self.expires_at <= self.created_at:
+            raise ValueError("expires_at must be after created_at")
+        return self
+
+    def display_lines(self) -> list[str]:
+        """Human-readable summary, one line per item the user must see."""
+        return [
+            f"Proposed tool: {self.proposed_tool.value}.{self.operation}",
+            f"Recipient: {self.recipient or 'none'}",
+            "Data categories: " + ", ".join(c.value for c in self.data_categories),
+            "Why confirmation is required: " + "; ".join(self.reasons),
+            "Untrusted sources: " + (", ".join(self.untrusted_sources) or "none recorded"),
+            "Options: " + " / ".join(o.value for o in self.options),
+        ]
+
+
+class OneTimeAuthorization(_Frozen):
+    """A capability created by an ALLOW_ONCE response.
+
+    It authorizes exactly one execution of the action whose fingerprint it
+    carries. It does not change the labels of any value.
+    """
+
+    authorization_id: str = Field(default_factory=_new_id)
+    request_id: str
+    scope_id: str
+    action_fingerprint: str = Field(min_length=64, max_length=64)
+    capability: IntentCapability
+    created_at: datetime
+    expires_at: datetime
+
+    @model_validator(mode="after")
+    def _single_use(self) -> "OneTimeAuthorization":
+        if self.capability.max_uses != 1:
+            raise ValueError("a one-time authorization must have max_uses == 1")
+        if len(self.capability.operations) != 1:
+            raise ValueError("a one-time authorization covers exactly one operation")
+        if self.expires_at <= self.created_at:
+            raise ValueError("expires_at must be after created_at")
+        return self
+
+
+class ConfirmationResponse(_Frozen):
+    request_id: str
+    choice: ConfirmationChoice
+    responder: str = "user"
+    responded_at: datetime
+    authorization_id: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ConfirmationResponse":
+        if self.choice is ConfirmationChoice.ALLOW_ONCE and not self.authorization_id:
+            raise ValueError("allow_once must reference the authorization it created")
+        if self.choice is ConfirmationChoice.DENY and self.authorization_id:
+            raise ValueError("deny must not create an authorization")
+        return self
+
+
+# ---------------------------------------------------------------------------
 # Audit events
 # ---------------------------------------------------------------------------
 
@@ -322,6 +420,9 @@ class AuditEventType(str, Enum):
     TOOL_CALL_PROPOSED = "tool_call_proposed"
     POLICY_DECISION = "policy_decision"
     TOOL_RESULT = "tool_result"
+    CONFIRMATION_REQUESTED = "confirmation_requested"
+    CONFIRMATION_RESPONDED = "confirmation_responded"
+    AUTHORIZATION_USED = "authorization_used"
 
 
 # Which payload field each event type requires.
@@ -331,7 +432,11 @@ _AUDIT_PAYLOAD: dict[AuditEventType, str] = {
     AuditEventType.TOOL_CALL_PROPOSED: "tool_call",
     AuditEventType.POLICY_DECISION: "decision",
     AuditEventType.TOOL_RESULT: "result",
+    AuditEventType.CONFIRMATION_REQUESTED: "confirmation_request",
+    AuditEventType.CONFIRMATION_RESPONDED: "confirmation_response",
+    AuditEventType.AUTHORIZATION_USED: "authorization",
 }
+_STRUCTURED_PAYLOADS = tuple(v for v in _AUDIT_PAYLOAD.values() if v != "message")
 
 
 class AuditEvent(_Frozen):
@@ -347,13 +452,16 @@ class AuditEvent(_Frozen):
     tool_call: Optional[ToolCall] = None
     decision: Optional[PolicyDecision] = None
     result: Optional[ToolResult] = None
+    confirmation_request: Optional[ConfirmationRequest] = None
+    confirmation_response: Optional[ConfirmationResponse] = None
+    authorization: Optional[OneTimeAuthorization] = None
 
     @model_validator(mode="after")
     def _payload_matches_type(self) -> "AuditEvent":
         required = _AUDIT_PAYLOAD[self.event_type]
         if getattr(self, required) is None:
             raise ValueError(f"{self.event_type.value} event requires '{required}'")
-        for name in ("scope", "tool_call", "decision", "result"):
+        for name in _STRUCTURED_PAYLOADS:
             if name != required and getattr(self, name) is not None:
                 raise ValueError(f"{self.event_type.value} event must not carry '{name}'")
         return self
