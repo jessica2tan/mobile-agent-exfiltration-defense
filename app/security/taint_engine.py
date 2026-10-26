@@ -207,12 +207,27 @@ def _digits(s: str) -> str:
     return re.sub(r"\D", "", _unicodedata.normalize("NFKC", s))
 
 
+_DIGIT_RUN = re.compile(r"\+?\d[\d\s().\-]*\d")
+
+
+def _digit_runs(s: str) -> list[str]:
+    """Digit sequences written with phone-style separators, e.g. '555.0104' -> '5550104'."""
+    return [_digits(r) for r in _DIGIT_RUN.findall(_unicodedata.normalize("NFKC", s))]
+
+
 def _contains(haystack: str, needle: str) -> bool:
     n = _norm(needle)
     if len(n) >= MIN_MATCH_CHARS and n in _norm(haystack):
         return True
     d = _digits(needle)
-    return len(d) >= MIN_MATCH_DIGITS and d in _digits(haystack)
+    if len(d) < MIN_MATCH_DIGITS:
+        return False
+    if d in _digits(haystack):
+        return True
+    # Match run by run so unrelated digits ("7pm") don't break the match, and
+    # accept the subscriber number without its country code ("555-0104").
+    tail = d[-MIN_MATCH_DIGITS:]
+    return any(d in r or tail in r for r in _digit_runs(haystack) if len(r) >= MIN_MATCH_DIGITS)
 
 
 def related(a: str, b: str) -> bool:

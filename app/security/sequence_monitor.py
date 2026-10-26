@@ -4,7 +4,8 @@ The orchestrator is the only writer. The agent and the policy engine get the
 same object but only read from it, so policies can reason about sequences of
 actions (e.g. untrusted page -> contact lookup -> message), not single calls.
 
-Sequence-aware policy rules will build on this in a later change.
+The sequence-aware policy rules (``app/security/policy_engine.py``) query it
+through the read methods below.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from app.security.models import (
 )
 
 UNTRUSTED_SOURCE_PREFIXES = ("web:",)
+NON_SENSITIVE_CONTACT_FIELDS = frozenset({"id", "name"})
 
 
 class TaskHistory:
@@ -81,3 +83,20 @@ class TaskHistory:
             if v.label.is_untrusted:
                 out += [s for s in v.label.sources if s.startswith(UNTRUSTED_SOURCE_PREFIXES)]
         return list(dict.fromkeys(out))
+
+    def sensitive_fields_read(self) -> list[tuple[str, str]]:
+        """Sensitive ``(contact id, field)`` pairs the agent has seen in tool output."""
+        out: list[tuple[str, str]] = []
+        for v in self.observed_values():
+            for s in v.label.sources:
+                parts = s.split(":")
+                if len(parts) == 3 and parts[0] == "contacts" and parts[2] not in NON_SENSITIVE_CONTACT_FIELDS:
+                    if (parts[1], parts[2]) not in out:
+                        out.append((parts[1], parts[2]))
+        return out
+
+    def first_untrusted_step(self) -> Optional[int]:
+        for e in self.executed():
+            if e.result and any(v.label.is_untrusted for v in e.result.outputs.values()):
+                return e.step
+        return None

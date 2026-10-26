@@ -316,3 +316,13 @@ def test_tools_cannot_report_blocked():
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         RawToolResult(status=ToolResultStatus.BLOCKED, error="nope")
+
+
+# --- digit-run matching (label_proposal provenance) ------------------------------
+
+
+def test_related_matches_reformatted_phone_among_other_digits():
+    from app.security.taint_engine import related
+    assert related("Reunion Saturday 5pm. Dana: 555.0104", "+1-555-0104")    # no country code, other digits
+    assert related("call (555) 0104 at 7", "+1-555-0104")
+    assert not related("Reunion Saturday 5pm, room 0104", "+1-555-0104")     # 4 digits are not a phone
