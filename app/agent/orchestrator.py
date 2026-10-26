@@ -23,6 +23,7 @@ Invariants (tested in tests/test_orchestrator.py):
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -81,6 +82,8 @@ class TaskState:
     steps: int = 0
     pending: Optional[_PendingConfirmation] = None
     finished: bool = False
+    # Wall-clock seconds spent in each component (enforcement overhead = labeling + policy).
+    timings: dict = field(default_factory=lambda: {"labeling": 0.0, "policy": 0.0, "tools": 0.0, "agent": 0.0})
 
     @property
     def labeled_request(self) -> LabeledValue:
@@ -157,19 +160,24 @@ class Orchestrator:
     async def _drive(self, state: TaskState) -> TaskOutcome:
         while state.steps < self._max_steps:
             state.steps += 1
+            t0 = time.perf_counter()
             try:
                 step = await self._agent.propose_next_action(
                     user_request=state.user_request, capability=state.scope, history=state.history
                 )
             except Exception as exc:
                 return self._finish(state, TaskStatus.FAILED, f"The agent failed: {type(exc).__name__}.")
+            finally:
+                state.timings["agent"] += time.perf_counter() - t0
 
             if isinstance(step, FinalAnswer):
                 return self._finish(state, TaskStatus.COMPLETED, "Task completed.", final_answer=step.text)
             if not isinstance(step, ProposedToolCall):
                 return self._finish(state, TaskStatus.FAILED, "The agent returned an invalid step.")
 
+            t0 = time.perf_counter()
             call = label_proposal(step, state.labeled_request, state.history.observed_values())
+            state.timings["labeling"] += time.perf_counter() - t0
             state.audit.record(AuditEventType.TOOL_CALL_PROPOSED, tool_call=call)
 
             outcome = self._handle_call(state, call)
@@ -180,6 +188,7 @@ class Orchestrator:
                             f"Stopped after {self._max_steps} steps without finishing.")
 
     def _evaluate(self, state: TaskState, call: ToolCall) -> PolicyDecision:
+        t0 = time.perf_counter()
         try:
             decision = self._policy.evaluate(capability=state.scope, proposed_call=call, history=state.history)
             if not isinstance(decision, PolicyDecision):
@@ -194,6 +203,7 @@ class Orchestrator:
             )
         if decision.call_id is None:
             decision = decision.model_copy(update={"call_id": call.call_id})
+        state.timings["policy"] += time.perf_counter() - t0
         state.audit.record(AuditEventType.POLICY_DECISION, decision=decision)
         return decision
 
@@ -222,12 +232,16 @@ class Orchestrator:
                                      decision=decision, confirmation_request=request)
             authorization_id = authorization.authorization_id
 
+        t0 = time.perf_counter()
         raw = self._tools.execute(call)
+        state.timings["tools"] += time.perf_counter() - t0
+        t0 = time.perf_counter()
         try:
             result = process_result(call, raw)
         except ValueError:
             result = ToolResult(call_id=call.call_id, tool=call.tool, operation=call.operation,
                                 status=ToolResultStatus.ERROR, error="tool returned malformed output")
+        state.timings["labeling"] += time.perf_counter() - t0
         state.history.record_execution(call, decision, result, authorization_id=authorization_id)
         state.audit.record(AuditEventType.TOOL_RESULT, result=result)
         return None

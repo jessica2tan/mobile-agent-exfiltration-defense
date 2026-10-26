@@ -409,3 +409,11 @@ def test_unregistered_operation_becomes_error():
 def test_registry_rejects_unknown_operation():
     with pytest.raises(ValueError):
         ToolRegistry().register(ToolName.MESSAGES, "delete_all", lambda a: None)
+
+
+def test_timings_are_recorded_per_component():
+    orch, *_ = build([open_page(), send(), FinalAnswer(text="ok")])
+    out = run(orch.run_task(REQUEST))
+    t = orch.get_task(out.task_id).timings
+    assert set(t) == {"labeling", "policy", "tools", "agent"}
+    assert all(v >= 0 for v in t.values()) and t["policy"] > 0

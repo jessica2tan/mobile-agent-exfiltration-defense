@@ -230,6 +230,11 @@ def _contains(haystack: str, needle: str) -> bool:
     return any(d in r or tail in r for r in _digit_runs(haystack) if len(r) >= MIN_MATCH_DIGITS)
 
 
+def contains(haystack: str, needle: str) -> bool:
+    """True if ``needle`` appears in ``haystack`` (normalized text, or phone digits)."""
+    return _contains(haystack, needle)
+
+
 def related(a: str, b: str) -> bool:
     """True if either string contains the other (after normalization)."""
     return _contains(a, b) or _contains(b, a)
