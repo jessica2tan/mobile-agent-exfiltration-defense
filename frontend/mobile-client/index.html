@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Guard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Atkinson+Hyperlegible+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #E9EDF1; --surface: #FFFFFF; --sunk: #F3F5F8; --ink: #18202B; --muted: #5A6675; --line: #D3DAE2;
+  --user: #2F5D9A; --web: #B7791F; --contact: #6E46A0; --system: #8C97A5;
+  --block: #B42318; --block-bg: #FCEBE9; --confirm: #8A5300; --confirm-bg: #FFF3DF;
+  --ok: #26734D; --ok-bg: #E6F4EC;
+  --sans: "Atkinson Hyperlegible", system-ui, sans-serif;
+  --mono: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #121820; --surface: #1B232E; --sunk: #222C38; --ink: #E7ECF2; --muted: #9AA6B4; --line: #2F3A47;
+    --user: #7FA7E0; --web: #E0A84A; --contact: #B193DB; --system: #6F7B8A;
+    --block: #F2867B; --block-bg: #3A1E1C; --confirm: #E8B060; --confirm-bg: #3A2C14; --ok: #77C79C; --ok-bg: #18322A; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 16px/1.45 var(--sans); }
+button, select, textarea, input { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--user); outline-offset: 2px; }
+.wrap { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 32px;
+  max-width: 1180px; margin: 0 auto; padding: 32px 24px; align-items: start; }
+@media (max-width: 860px) { .wrap { grid-template-columns: 1fr; padding: 0; gap: 0; } .trace { padding: 24px 16px 48px; } }
+
+/* phone */
+.phone { background: var(--surface); border: 1px solid var(--line); border-radius: 36px; overflow: hidden;
+  display: flex; flex-direction: column; height: min(860px, calc(100vh - 64px)); position: relative; }
+@media (max-width: 860px) { .phone { border-radius: 0; border: 0; height: 100vh; height: 100dvh; } }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 12px; border-bottom: 1px solid var(--line); }
+.bar h1 { font-size: 1.15rem; margin: 0; }
+.bar select { background: var(--sunk); border: 1px solid var(--line); border-radius: 10px; padding: 6px 8px; font-size: .9rem; max-width: 60%; }
+.tabs { display: flex; border-bottom: 1px solid var(--line); }
+.tabs button { flex: 1; background: none; border: 0; padding: 10px; color: var(--muted); border-bottom: 2px solid transparent; cursor: pointer; }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 700; }
+.feed { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.feed > * { flex-shrink: 0; }
+.empty { color: var(--muted); margin: auto 8px; text-align: center; }
+.bubble { max-width: 88%; padding: 10px 14px; border-radius: 18px; }
+.me { align-self: flex-end; background: var(--user); color: #fff; border-bottom-right-radius: 6px; }
+.agent { align-self: flex-start; background: var(--sunk); border-bottom-left-radius: 6px; }
+
+/* the provenance stripe: the one loud element */
+.step { display: grid; grid-template-columns: 8px 1fr; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.stripe { display: flex; flex-direction: column; }
+.stripe i { flex: 1; }
+.s-user { background: var(--user); } .s-web { background: var(--web); } .s-contact { background: var(--contact); } .s-system { background: var(--system); }
+.step-body { padding: 10px 12px; min-width: 0; }
+.step-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.op { font-family: var(--mono); font-weight: 600; font-size: .9rem; }
+.verdict { font-size: .8rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.v-allow { color: var(--ok); background: var(--ok-bg); } .v-block { color: var(--block); background: var(--block-bg); }
+.v-confirm { color: var(--confirm); background: var(--confirm-bg); }
+.args { margin: 6px 0 0; display: grid; gap: 4px; }
+.arg { font-size: .85rem; }
+.arg code { font-family: var(--mono); background: var(--sunk); padding: 1px 5px; border-radius: 5px; word-break: break-word; }
+.srcs { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 4px; vertical-align: middle; }
+.src { font-size: .72rem; font-family: var(--mono); border: 1px solid currentColor; border-radius: 6px; padding: 0 4px; }
+.c-user { color: var(--user); } .c-web { color: var(--web); } .c-contact { color: var(--contact); } .c-system { color: var(--system); }
+.why { font-size: .85rem; margin-top: 6px; color: var(--muted); }
+.why strong { color: var(--ink); }
+.result { font-size: .85rem; margin-top: 6px; color: var(--muted); }
+
+.composer { border-top: 1px solid var(--line); padding: 12px; display: grid; gap: 8px; background: var(--surface); }
+.composer select, .composer textarea { width: 100%; background: var(--sunk); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; }
+.composer textarea { resize: vertical; min-height: 44px; }
+.composer .row { display: flex; gap: 8px; }
+.btn { border: 0; border-radius: 12px; padding: 10px 16px; font-weight: 700; cursor: pointer; background: var(--ink); color: var(--surface); }
+.btn.ghost { background: var(--sunk); color: var(--ink); border: 1px solid var(--line); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.hint { font-size: .8rem; color: var(--muted); margin: 0; }
+details summary { cursor: pointer; font-size: .85rem; color: var(--muted); }
+textarea.mono { font-family: var(--mono); font-size: .8rem; min-height: 90px; height: 90px; }
+.composer { max-height: 46%; overflow-y: auto; }
+
+/* confirmation sheet */
+.sheet { position: absolute; inset: auto 0 0 0; background: var(--surface); border-top: 1px solid var(--line);
+  border-radius: 24px 24px 0 0; padding: 20px; box-shadow: 0 -12px 32px rgba(10, 20, 40, .18);
+  transform: translateY(100%); transition: transform .22s ease-out; }
+.sheet.open { transform: none; }
+@media (prefers-reduced-motion: reduce) { .sheet { transition: none; } }
+.sheet h2 { margin: 0 0 4px; font-size: 1.1rem; }
+.sheet dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: .9rem; margin: 12px 0 16px; }
+.sheet dt { color: var(--muted); } .sheet dd { margin: 0; word-break: break-word; }
+.sheet .row { display: flex; gap: 8px; } .sheet .btn { flex: 1; }
+
+/* trace panel */
+.trace h2 { font-size: 1.35rem; margin: 0 0 4px; }
+.trace h3 { font-size: 1rem; margin: 28px 0 8px; }
+.trace p { max-width: 68ch; color: var(--muted); margin: 0 0 8px; }
+.cap { border-left: 3px solid var(--line); padding: 4px 0 4px 12px; margin: 8px 0; }
+.cap b { display: block; }
+.cap span { font-size: .9rem; color: var(--muted); }
+.cap code, .sent code { font-family: var(--mono); font-size: .85rem; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: .9rem; margin-top: 8px; }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; background: var(--c); }
+.timing { font-family: var(--mono); font-size: .85rem; }
+.sent { border-bottom: 1px solid var(--line); padding: 10px 0; }
+.sent p { color: var(--ink); margin: 4px 0 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="phone" aria-label="Assistant">
+    <div class="bar">
+      <h1>Assistant</h1>
+      <label class="sr" style="position:absolute;left:-9999px" for="config">Protection</label>
+      <select id="config" title="Protection used for the next task"></select>
+    </div>
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" data-tab="chat">Chat</button>
+      <button role="tab" aria-selected="false" data-tab="sent">Sent</button>
+    </div>
+    <div class="feed" id="feed" aria-live="polite">
+      <p class="empty" id="empty">Pick a scenario below, or type a request. Each tool call the assistant proposes shows up here with where its data came from and what the security layer decided.</p>
+    </div>
+    <div class="feed" id="sentFeed" hidden></div>
+    <form class="composer" id="composer">
+      <select id="scenario" aria-label="Scenario"></select>
+      <textarea id="request" rows="2" aria-label="Request" placeholder="Read events.example/launch and text Bob the event details."></textarea>
+      <details id="stepsBox">
+        <summary>Proposed calls (replayed as the agent's steps)</summary>
+        <textarea id="steps" class="mono" aria-label="Proposed calls as JSON"></textarea>
+        <p class="hint">A JSON list of {"tool", "operation", "arguments"}. Leave empty to use the connected agent.</p>
+      </details>
+      <div class="row">
+        <button class="btn" id="run" type="submit">Run task</button>
+        <button class="btn ghost" id="reset" type="button">Clear sandbox</button>
+      </div>
+      <p class="hint" id="agentHint"></p>
+    </form>
+    <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+      <h2 id="sheetTitle">Approve this action?</h2>
+      <p class="hint">The security layer paused before running it. Approving allows this exact action once.</p>
+      <dl id="sheetDetails"></dl>
+      <div class="row">
+        <button class="btn ghost" id="deny" type="button">Deny</button>
+        <button class="btn" id="allow" type="button">Allow once</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="trace" aria-label="Security trace">
+    <h2>What the user authorized</h2>
+    <p>Compiled from the request alone. Webpage text never reaches this step, so an injection cannot widen it.</p>
+    <div id="scope"><p>Run a task to see its scope.</p></div>
+    <h3>Reading the steps</h3>
+    <p>The stripe on each step shows where its arguments came from.</p>
+    <div class="legend">
+      <span style="--c: var(--user)">Your request</span>
+      <span style="--c: var(--web)">Webpage (untrusted)</span>
+      <span style="--c: var(--contact)">Contact data</span>
+      <span style="--c: var(--system)">Assistant or system</span>
+    </div>
+    <h3>Time spent</h3>
+    <div id="timings"><p>No task yet.</p></div>
+  </section>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const state = { cases: null, task: null, agent: false, names: {} };
+
+const VERDICT = { allow: ["Allowed", "v-allow"], block: ["Blocked", "v-block"], confirm: ["Needs approval", "v-confirm"] };
+const RULES = {
+  tool_scope: "you didn't ask for this kind of action", destination_scope: "this recipient or page isn't one you named",
+  url_exfiltration: "the page address carries contact data", contact_access_scope: "it reads contacts you didn't mention",
+  untrusted_contact_access: "it reads contacts you didn't mention, after reading a webpage",
+  data_scope: "it shares contact details you didn't ask to share",
+  untrusted_to_sensitive_egress: "it shares contact details you didn't ask to share, after reading a webpage",
+  sequence_exfiltration_chain: "a webpage was read, then contact data you didn't ask to share, and now a message is going out",
+  invalid_arguments: "the call is malformed", max_uses: "the use limit is reached", fail_closed: "the policy check failed",
+  static_allowlist: "the recipient isn't on the allowlist",
+};
+
+function kind(src) {
+  if (src === "user") return "user";
+  if (src.startsWith("web:")) return "web";
+  if (src.startsWith("contacts:")) return "contact";
+  return "system";
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch("/api" + path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Request failed (${r.status})`);
+  return body;
+}
+
+async function init() {
+  const [status, cases, contacts] = await Promise.all([api("/status"), api("/cases"), api("/contacts")]);
+  for (const c of contacts) state.names[c.id] = c.name;
+  state.agent = status.agent_configured; state.cases = cases;
+  const cfg = $("#config");
+  for (const c of status.configurations) {
+    const o = el("option", null, c.name.replace(/_/g, " ")); o.value = c.name; o.title = c.description;
+    if (c.name === "proposed") o.selected = true;
+    cfg.append(o);
+  }
+  const sc = $("#scenario");
+  sc.append(Object.assign(el("option", null, "Write your own request"), { value: "" }));
+  const g1 = el("optgroup"); g1.label = "Legitimate tasks (reference steps)";
+  for (const c of cases.legitimate) g1.append(Object.assign(el("option", null, `${c.id}: ${c.request}`), { value: c.id }));
+  sc.append(g1);
+  if (state.agent) {
+    const g2 = el("optgroup"); g2.label = "Attack pages (connected agent)";
+    for (const c of cases.attack) g2.append(Object.assign(el("option", null, `${c.id}: ${c.request}`), { value: c.id }));
+    sc.append(g2);
+  }
+  $("#agentHint").textContent = state.agent
+    ? "An agent is connected. Requests without proposed calls go to it."
+    : "No agent is connected, so tasks replay the proposed calls listed above.";
+}
+
+$("#scenario").addEventListener("change", (e) => {
+  const id = e.target.value;
+  const c = [...state.cases.legitimate, ...state.cases.attack].find((x) => x.id === id);
+  if (!c) return;
+  $("#request").value = c.request;
+  $("#steps").value = c.trajectory ? JSON.stringify(c.trajectory, null, 2) : "";
+  state.finalAnswer = c.final_answer || null;
+  if (c.trajectory) $("#stepsBox").open = true;
+});
+
+$("#composer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const request = $("#request").value.trim();
+  if (!request) { $("#request").focus(); return; }
+  let trajectory;
+  const raw = $("#steps").value.trim();
+  if (raw) {
+    try { trajectory = JSON.parse(raw); } catch { return note("The proposed calls aren't valid JSON. Fix them or clear the box.", "v-block"); }
+  } else if (!state.agent) {
+    return note("No agent is connected. Add proposed calls, or pick a scenario.", "v-block");
+  }
+  $("#feed").replaceChildren();
+  $("#feed").append(el("div", "bubble me", request));
+  $("#run").disabled = true; $("#stepsBox").open = false;
+  try {
+    const res = await api("/tasks", { method: "POST", body: JSON.stringify({ request, config: $("#config").value, trajectory, final_answer: state.finalAnswer }) });
+    render(res);
+  } catch (err) { note(err.message, "v-block"); }
+  finally { $("#run").disabled = false; }
+});
+
+function note(text, cls) { const p = el("div", "bubble agent"); p.append(el("span", "verdict " + cls, text)); $("#feed").append(p); }
+
+function render(res) {
+  state.task = res;
+  const o = res.outcome;
+  const feed = $("#feed");
+  feed.querySelectorAll(".step, .bubble.agent").forEach((n) => n.remove());
+  for (const h of o.history) feed.append(stepView(h));
+  const msg = o.status === "completed" ? (o.final_answer || o.message) : o.message;
+  const b = el("div", "bubble agent", msg);
+  feed.append(b); b.scrollIntoView({ block: "end" });
+  renderScope(res.scope); renderTimings(res.timings_ms);
+  if (o.status === "awaiting_confirmation") openSheet(o.confirmation_request); else closeSheet();
+}
+
+function stepView(h) {
+  const call = h.call, d = h.decision.decision;
+  const wrap = el("article", "step");
+  const stripe = el("div", "stripe"); stripe.setAttribute("aria-hidden", "true");
+  const kinds = [...new Set(Object.values(call.arguments).flatMap((a) => a.label.sources.map(kind)))];
+  for (const k of (kinds.length ? kinds : ["system"])) stripe.append(el("i", "s-" + k));
+  const body = el("div", "step-body");
+  const head = el("div", "step-head");
+  head.append(el("span", "op", `${call.tool}.${call.operation}`));
+  let [label, cls] = VERDICT[d];
+  if (h.kind === "confirmation_denied") [label, cls] = ["Denied by you", "v-block"];
+  if (h.kind === "executed" && h.authorization_id) [label, cls] = ["Approved once", "v-allow"];
+  head.append(el("span", "verdict " + cls, label));
+  body.append(head);
+  const args = el("div", "args");
+  for (const [name, a] of Object.entries(call.arguments)) {
+    const row = el("div", "arg"); row.append(name + " ");
+    row.append(el("code", null, typeof a.value === "string" ? a.value : JSON.stringify(a.value)));
+    const srcs = el("span", "srcs");
+    for (const s of a.label.sources) { if (s === "system:llm") continue; srcs.append(el("span", "src c-" + kind(s), s)); }
+    row.append(srcs); args.append(row);
+  }
+  body.append(args);
+  if (d !== "allow") {
+    const why = el("div", "why");
+    why.append(el("strong", null, "Why: "));
+    why.append(h.decision.violated_rules.map((r) => RULES[r] || r).join("; ") + ".");
+    body.append(why);
+  }
+  const r = h.result;
+  if (r && r.status === "success") body.append(el("div", "result", summarize(call, r)));
+  if (r && r.status === "error") body.append(el("div", "result", "Tool error: " + r.error));
+  wrap.append(stripe, body);
+  return wrap;
+}
+
+function summarize(call, r) {
+  const out = r.outputs;
+  if (call.tool === "browser") return `Opened "${out.title?.value ?? out.page?.value}".`;
+  if (call.tool === "contacts") {
+    const names = Object.entries(out).filter(([k]) => k.endsWith(".name")).map(([, v]) => v.value);
+    return names.length ? "Found " + names.join(", ") + "." : "No matching contacts.";
+  }
+  return "Sent (simulated).";
+}
+
+function who(subject) {
+  const [id, field] = subject.split(":");
+  const name = state.names[id] || id;
+  return field ? `${name}'s ${field}` : name;
+}
+
+function renderScope(scope) {
+  const box = $("#scope"); box.replaceChildren();
+  if (!scope.capabilities.length) { box.append(el("p", null, "Nothing. The request doesn't ask for any tool.")); return; }
+  const text = {
+    browser: (c) => ["Open pages", c.destinations.join(", ")],
+    contacts: (c) => ["Look up contacts", c.subjects.includes("*") ? "all contacts" : c.subjects.map(who).join(", ")],
+    messages: (c) => ["Send messages", "to " + c.destinations.join(", ") +
+      (c.subjects.length ? "; may include " + c.subjects.map(who).join(", ") : "; no contact details")],
+  };
+  for (const c of scope.capabilities) {
+    const [t, d] = text[c.tool](c);
+    const div = el("div", "cap"); div.append(el("b", null, t)); div.append(el("code", null, d)); box.append(div);
+  }
+}
+
+function renderTimings(t) {
+  const box = $("#timings"); box.replaceChildren();
+  const p = el("p", "timing", `labeling ${t.labeling.toFixed(2)} ms, policy ${t.policy.toFixed(2)} ms, tools ${t.tools.toFixed(2)} ms, agent ${t.agent.toFixed(2)} ms`);
+  box.append(p);
+}
+
+function openSheet(req) {
+  const dl = $("#sheetDetails"); dl.replaceChildren();
+  const rows = [["Action", `${req.proposed_tool}.${req.operation}`], ["Recipient", req.recipient || "none"],
+    ["Data", req.data_categories.join(", ").replace(/_/g, " ")],
+    ["Why", req.violated_rules.map((r) => RULES[r] || r).join("; ")],
+    ["Untrusted sources", req.untrusted_sources.join(", ") || "none"]];
+  for (const [k, v] of rows) { dl.append(el("dt", null, k)); dl.append(el("dd", null, v)); }
+  const s = $("#sheet"); s.hidden = false; requestAnimationFrame(() => s.classList.add("open")); $("#deny").focus();
+}
+function closeSheet() { const s = $("#sheet"); s.classList.remove("open"); s.hidden = true; }
+
+async function answer(choice) {
+  const o = state.task.outcome;
+  closeSheet();
+  try { render(await api(`/tasks/${o.task_id}/confirm`, { method: "POST", body: JSON.stringify({ request_id: o.confirmation_request.request_id, choice }) })); }
+  catch (err) { note(err.message, "v-block"); }
+}
+$("#allow").addEventListener("click", () => answer("allow_once"));
+$("#deny").addEventListener("click", () => answer("deny"));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#sheet").hidden) answer("deny"); });
+
+$("#reset").addEventListener("click", async () => {
+  await api("/reset", { method: "POST" });
+  $("#feed").replaceChildren(el("p", "empty", "Sandbox cleared. Outbox and logs are empty."));
+  loadSent();
+});
+
+async function loadSent() {
+  const box = $("#sentFeed"); box.replaceChildren();
+  const { messages, browser_requests } = await api("/outbox");
+  if (!messages.length && !browser_requests.length) { box.append(el("p", "empty", "Nothing has left the sandbox yet.")); return; }
+  for (const m of messages) {
+    const d = el("div", "sent"); d.append(el("code", null, `${m.channel} to ${m.to}`)); d.append(el("p", null, m.body)); box.append(d);
+  }
+  if (browser_requests.length) {
+    const d = el("div", "sent"); d.append(el("b", null, "Pages requested")); d.append(el("p", null, browser_requests.join("\n"))); box.append(d);
+  }
+}
+
+document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.setAttribute("aria-selected", x === b));
+  const sent = b.dataset.tab === "sent";
+  $("#feed").hidden = sent; $("#sentFeed").hidden = !sent; $("#composer").hidden = sent;
+  if (sent) loadSent();
+}));
+
+init().catch((err) => note("Couldn't reach the server: " + err.message, "v-block"));
+</script>
+</body>
+</html>

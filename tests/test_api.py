@@ -92,3 +92,9 @@ def test_registered_agent_factory_is_used():
     c = TestClient(create_app(svc))
     r = c.post("/api/tasks", json={"request": "Text Bob hi", "config": "static_allowlist"}).json()
     assert r["outcome"]["final_answer"] == "hi" and seen == ["static_allowlist"]
+
+
+def test_mobile_client_is_served(client):
+    assert client.get("/", follow_redirects=False).headers["location"] == "/app/"
+    html = client.get("/app/").text
+    assert "<title>Agent Guard</title>" in html and "\"/tasks\"" in html
