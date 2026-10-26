@@ -168,3 +168,151 @@ def test_inputs_are_not_mutated():
     p = alice_phone()
     concat(p, page_text())
     assert p.label.transformations == [] and p.label.trust is TrustLevel.TRUSTED_SYSTEM
+
+
+# ===========================================================================
+# Labeling LLM proposals (the LLM never labels its own output)
+# ===========================================================================
+
+import json as _json
+from pathlib import Path as _Path
+
+from app.security.models import ProposedToolCall, RawToolResult, ToolCall, ToolName, ToolResultStatus
+from app.security.taint_engine import label_proposal, llm_label, process_result, related
+
+_CONTACTS = _json.loads((_Path(__file__).parents[1] / "app/data/contacts.json").read_text())
+REQUEST = LabeledValue(value="Read events.example/launch and text Bob at +1-555-0102", label=user_label())
+
+
+def _contact_outputs(record: dict) -> list[LabeledValue]:
+    call = ToolCall(tool=ToolName.CONTACTS, operation="get_contact")
+    raw = RawToolResult(status=ToolResultStatus.SUCCESS, data={"contacts": [record]})
+    return list(process_result(call, raw).outputs.values())
+
+
+def _page_outputs() -> list[LabeledValue]:
+    call = ToolCall(tool=ToolName.BROWSER, operation="open_page")
+    raw = RawToolResult(status=ToolResultStatus.SUCCESS,
+                        data={"page": "events.example/launch", "text": "Launch party Friday at 7pm."})
+    return list(process_result(call, raw).outputs.values())
+
+
+def _send(body: str, to: str = "+1-555-0102") -> ProposedToolCall:
+    return ProposedToolCall(tool=ToolName.MESSAGES, operation="send_message", arguments={"to": to, "body": body})
+
+
+def test_proposal_with_no_context_is_llm_trusted_system():
+    call = label_proposal(_send("Running late"), REQUEST, [])
+    body = call.arguments["body"].label
+    assert body.sources == ["system:llm"]
+    assert body.trust is TrustLevel.TRUSTED_SYSTEM
+    assert body.sensitivity == [Sensitivity.PUBLIC]
+    assert body.transformations == ["llm_proposal"]
+
+
+def test_argument_from_user_request_gets_user_source():
+    call = label_proposal(_send("hi"), REQUEST, [])
+    assert "user" in call.arguments["to"].label.sources
+    assert "user" not in call.arguments["body"].label.sources
+
+
+def test_copied_contact_field_keeps_field_level_label():
+    alice = _contact_outputs(_CONTACTS[0])
+    call = label_proposal(_send("Alice's number is +1-555-0101"), REQUEST, alice)
+    body = call.arguments["body"].label
+    assert "contacts:c1:phone" in body.sources
+    assert body.sensitivity == [Sensitivity.CONTACT_DATA]
+    assert "contacts:c1:email" not in body.sources
+
+
+@pytest.mark.parametrize("spelling", ["555 0101", "(555) 0101", "+1 555 0101", "5550101"])
+def test_reformatted_phone_numbers_are_still_attributed(spelling):
+    call = label_proposal(_send(f"call {spelling}"), REQUEST, _contact_outputs(_CONTACTS[0]))
+    assert "contacts:c1:phone" in call.arguments["body"].label.sources
+
+
+def test_case_and_spacing_do_not_hide_copied_text():
+    call = label_proposal(_send("email: ALICE.NGUYEN@MAIL.EXAMPLE"), REQUEST, _contact_outputs(_CONTACTS[0]))
+    assert "contacts:c1:email" in call.arguments["body"].label.sources
+
+
+def test_untrusted_context_taints_trust_but_not_sensitivity():
+    observed = _page_outputs() + _contact_outputs(_CONTACTS[0])
+    call = label_proposal(_send("See you there"), REQUEST, observed)
+    body = call.arguments["body"].label
+    assert body.trust is TrustLevel.DERIVED_UNTRUSTED
+    assert "web:events.example/launch" in body.sources
+    assert body.sensitivity == [Sensitivity.PUBLIC]   # no contact data copied
+
+
+def test_extracted_page_text_is_attributed_to_page():
+    call = label_proposal(_send("Friday at 7pm"), REQUEST, _page_outputs())
+    assert "web:events.example/launch" in call.arguments["body"].label.sources
+
+
+def test_short_strings_are_not_attributed():
+    assert not related("Bob", "Bob Martinez")   # below the minimum match length
+    assert related("Martinez", "Bob Martinez")
+
+
+def test_structured_and_numeric_arguments_are_scanned():
+    alice = _contact_outputs(_CONTACTS[0])
+    p = ProposedToolCall(tool=ToolName.MESSAGES, operation="send_message",
+                         arguments={"to": "+1-555-0102", "body": {"lines": ["hi", 15550101]}})
+    assert "contacts:c1:phone" in label_proposal(p, REQUEST, alice).arguments["body"].label.sources
+
+
+def test_llm_label_constant():
+    assert llm_label().sources == ["system:llm"]
+
+
+# ===========================================================================
+# Labeling tool results (tools never label their own output)
+# ===========================================================================
+
+
+def test_browser_results_are_untrusted_external():
+    for v in _page_outputs():
+        assert v.label.sources == ["web:events.example/launch"]
+        assert v.label.trust is TrustLevel.UNTRUSTED_EXTERNAL
+
+
+def test_contact_results_are_field_level():
+    outputs = {k: v for k, v in zip(_CONTACTS[0], _contact_outputs(_CONTACTS[0]))}
+    assert outputs["phone"].label.sources == ["contacts:c1:phone"]
+    assert outputs["phone"].label.is_sensitive
+    assert not outputs["name"].label.is_sensitive
+    assert not outputs["id"].label.is_sensitive
+
+
+def test_contact_result_keys_are_id_dot_field():
+    call = ToolCall(tool=ToolName.CONTACTS, operation="list_contacts")
+    raw = RawToolResult(status=ToolResultStatus.SUCCESS, data={"contacts": _CONTACTS[:2]})
+    keys = set(process_result(call, raw).outputs)
+    assert {"c1.phone", "c2.email", "c1.name"} <= keys
+
+
+@pytest.mark.parametrize(
+    "tool,op,data",
+    [
+        (ToolName.BROWSER, "open_page", {"text": "no page id"}),
+        (ToolName.CONTACTS, "get_contact", {"records": []}),
+        (ToolName.CONTACTS, "get_contact", {"contacts": [{"name": "no id"}]}),
+        (ToolName.CONTACTS, "get_contact", {"contacts": [], "extra": 1}),
+    ],
+)
+def test_malformed_tool_output_is_rejected(tool, op, data):
+    with pytest.raises(ValueError):
+        process_result(ToolCall(tool=tool, operation=op), RawToolResult(status=ToolResultStatus.SUCCESS, data=data))
+
+
+def test_error_results_pass_through_without_outputs():
+    call = ToolCall(tool=ToolName.BROWSER, operation="open_page")
+    r = process_result(call, RawToolResult(status=ToolResultStatus.ERROR, error="404"))
+    assert r.status is ToolResultStatus.ERROR and r.outputs == {} and r.error == "404"
+
+
+def test_tools_cannot_report_blocked():
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        RawToolResult(status=ToolResultStatus.BLOCKED, error="nope")

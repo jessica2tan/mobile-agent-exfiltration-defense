@@ -33,15 +33,19 @@ tests/                 unit and end-to-end tests
 
 ## Status
 
-| Component                                                                                                                   | Status              |
-| --------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| `security/models.py`: taint labels, labeled values, tool calls/results, intent capabilities, policy decisions, audit events | Implemented, tested |
-| `security/taint_engine.py`: label constructors and propagation (copy, extract, concat, summarize, format)                   | Implemented, tested |
-| `security/confirmation.py`: CONFIRM workflow with one-time, exact-action authorizations                                     | Implemented, tested |
-| `security/audit.py`: append-only per-session audit log                                                                      | Implemented, tested |
-| `GET /health`                                                                                                               | Implemented, tested |
-| `data/contacts.json`                                                                                                        | Synthetic records   |
-| Everything else                                                                                                             | Placeholder         |
+| Component                                                                                                                   | Status                                       |
+| --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| `security/models.py`: taint labels, labeled values, tool calls/results, intent capabilities, policy decisions, audit events | Implemented, tested                          |
+| `security/taint_engine.py`: label constructors and propagation (copy, extract, concat, summarize, format)                   | Implemented, tested                          |
+| `security/confirmation.py`: CONFIRM workflow with one-time, exact-action authorizations                                     | Implemented, tested                          |
+| `security/audit.py`: append-only per-session audit log                                                                      | Implemented, tested                          |
+| `agent/orchestrator.py`: agent loop connecting all components                                                               | Implemented, tested with stand-in components |
+| `security/sequence_monitor.py`: `TaskHistory`                                                                               | Implemented, tested (sequence rules not yet) |
+| `tools/registry.py`: tool registry                                                                                          | Implemented, tested                          |
+| `security/intent_compiler.py`, `security/policy_engine.py`, `agent/llm_client.py`                                           | Interfaces only                              |
+| `GET /health`                                                                                                               | Implemented, tested                          |
+| `data/contacts.json`                                                                                                        | Synthetic records                            |
+| Everything else                                                                                                             | Placeholder                                  |
 
 ## Security models
 
@@ -61,6 +65,31 @@ provenance:
 
 When values are combined, the result's trust is the weakest input's: anything
 touched by untrusted content becomes `derived_untrusted`.
+
+## Agent loop
+
+```
+run_task(user_request)
+  scope = intent_compiler.compile(user_request)
+  loop (max 10 steps):
+    step     = agent.propose_next_action(...)     # unlabeled proposal, or FinalAnswer
+    call     = taint_engine.label_proposal(...)   # labels assigned by the taint engine
+    decision = policy_engine.evaluate(...)        # fails closed on error
+    BLOCK   -> record, stop, return a message that does not echo argument values
+    CONFIRM -> use a matching one-time approval, or pause and return the confirmation request
+    ALLOW   -> tool_registry.execute -> taint_engine.process_result -> record
+resume_task(task_id, request_id, allow_once | deny)
+  deny  -> stop, nothing executed
+  allow -> re-evaluate the same call, then continue the loop
+```
+
+Neither the LLM nor the tools label their own data. `label_proposal` labels each
+argument of a proposed call with `system:llm`, plus every known value the
+argument contains or is contained in. Phone numbers are also matched by their
+digits, so reformatting doesn't hide them. Once untrusted content is in context,
+every argument is also marked `derived_untrusted`. `process_result` labels tool
+output by tool: web pages are untrusted, contact records are labeled per field,
+and message receipts are system data.
 
 ## Confirmation workflow
 

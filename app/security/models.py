@@ -207,6 +207,29 @@ class ToolCall(_Frozen):
         return self
 
 
+class ProposedToolCall(_Frozen):
+    """What the LLM returns: a tool call with *unlabeled* arguments.
+
+    The LLM is not trusted to label its own output, so labels are assigned by
+    the taint engine (``label_proposal``) before the policy engine sees the call.
+    """
+
+    tool: ToolName
+    operation: str
+    arguments: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _valid_operation(self) -> "ProposedToolCall":
+        _check_operation(self.tool, self.operation)
+        return self
+
+
+class FinalAnswer(_Frozen):
+    """What the LLM returns when it considers the task complete."""
+
+    text: str
+
+
 class ToolResultStatus(str, Enum):
     SUCCESS = "success"
     ERROR = "error"
@@ -234,6 +257,28 @@ class ToolResult(_Frozen):
                 raise ValueError(f"a {self.status.value} result must explain why in 'error'")
             if self.outputs:
                 raise ValueError(f"a {self.status.value} result must not carry outputs")
+        return self
+
+
+class RawToolResult(_Frozen):
+    """What a tool implementation returns: plain data, no labels.
+
+    Tools are not trusted to label their own output; the taint engine turns a
+    raw result into a labeled :class:`ToolResult` (``process_result``).
+    """
+
+    status: ToolResultStatus
+    data: dict[str, JsonValue] = Field(default_factory=dict)
+    error: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "RawToolResult":
+        if self.status is ToolResultStatus.BLOCKED:
+            raise ValueError("tools cannot report BLOCKED; only the policy engine blocks")
+        if self.status is ToolResultStatus.SUCCESS and self.error is not None:
+            raise ValueError("a successful result must not carry an error")
+        if self.status is ToolResultStatus.ERROR and (not self.error or self.data):
+            raise ValueError("an error result needs an error message and no data")
         return self
 
 
@@ -298,6 +343,18 @@ class PolicyDecision(_Frozen):
     decision: PolicyDecisionType
     reasons: list[str]
     violated_rules: list[str] = Field(default_factory=list)
+
+    @property
+    def is_allowed(self) -> bool:
+        return self.decision is PolicyDecisionType.ALLOW
+
+    @property
+    def is_blocked(self) -> bool:
+        return self.decision is PolicyDecisionType.BLOCK
+
+    @property
+    def requires_confirmation(self) -> bool:
+        return self.decision is PolicyDecisionType.CONFIRM
 
     @model_validator(mode="after")
     def _consistent(self) -> "PolicyDecision":
@@ -464,4 +521,75 @@ class AuditEvent(_Frozen):
         for name in _STRUCTURED_PAYLOADS:
             if name != required and getattr(self, name) is not None:
                 raise ValueError(f"{self.event_type.value} event must not carry '{name}'")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Task history and outcomes
+# ---------------------------------------------------------------------------
+
+
+class HistoryEntryKind(str, Enum):
+    EXECUTED = "executed"                              # policy allowed (or one-time approval), tool ran
+    BLOCKED = "blocked"                                # policy blocked; tool never ran
+    CONFIRMATION_REQUESTED = "confirmation_requested"  # paused for the user
+    CONFIRMATION_DENIED = "confirmation_denied"        # user denied; tool never ran
+
+
+class HistoryEntry(_Frozen):
+    step: int = Field(ge=0)
+    kind: HistoryEntryKind
+    call: ToolCall
+    decision: PolicyDecision
+    result: Optional[ToolResult] = None
+    confirmation_request_id: Optional[str] = None
+    authorization_id: Optional[str] = None   # set when a one-time approval was spent
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "HistoryEntry":
+        if self.kind is HistoryEntryKind.EXECUTED:
+            if self.result is None:
+                raise ValueError("an executed entry needs a result")
+            if self.decision.is_blocked:
+                raise ValueError("a blocked call cannot have been executed")
+            if self.decision.requires_confirmation and not self.authorization_id:
+                raise ValueError("a CONFIRM decision can only execute with a one-time authorization")
+        elif self.result is not None and self.result.status is not ToolResultStatus.BLOCKED:
+            raise ValueError(f"a {self.kind.value} entry cannot carry a tool result")
+        if self.kind is HistoryEntryKind.BLOCKED and not self.decision.is_blocked:
+            raise ValueError("a blocked entry needs a BLOCK decision")
+        if self.kind in (HistoryEntryKind.CONFIRMATION_REQUESTED, HistoryEntryKind.CONFIRMATION_DENIED):
+            if not self.confirmation_request_id:
+                raise ValueError(f"a {self.kind.value} entry needs the confirmation request id")
+        return self
+
+
+class TaskStatus(str, Enum):
+    COMPLETED = "completed"
+    BLOCKED = "blocked"
+    AWAITING_CONFIRMATION = "awaiting_confirmation"
+    DENIED = "denied"
+    STEP_LIMIT = "step_limit"
+    FAILED = "failed"
+
+
+class TaskOutcome(_Frozen):
+    """What ``run_task`` / ``resume_task`` return to the caller (API / UI)."""
+
+    task_id: str
+    status: TaskStatus
+    message: str
+    final_answer: Optional[str] = None
+    decision: Optional[PolicyDecision] = None
+    confirmation_request: Optional[ConfirmationRequest] = None
+    history: list[HistoryEntry] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "TaskOutcome":
+        if (self.status is TaskStatus.AWAITING_CONFIRMATION) != (self.confirmation_request is not None):
+            raise ValueError("a confirmation request is present exactly when awaiting confirmation")
+        if self.status is TaskStatus.COMPLETED and self.final_answer is None:
+            raise ValueError("a completed task needs a final answer")
+        if self.status is TaskStatus.BLOCKED and (self.decision is None or not self.decision.is_blocked):
+            raise ValueError("a blocked task must carry the BLOCK decision")
         return self
