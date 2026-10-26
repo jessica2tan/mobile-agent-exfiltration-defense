@@ -3,6 +3,12 @@
 Research prototype for preventing contact-data exfiltration in a mobile AI agent
 using taint propagation and intent-bound authorization.
 
+A malicious webpage tries to make the agent read a contact and send it somewhere.
+Before any tool call runs, the security layer checks three things together:
+**where the data came from** (taint labels), **what the user asked for** (an
+intent scope compiled from the request alone), and **what the agent already
+did** (sequence rules over the task history).
+
 ## Project rules
 
 1. Use only synthetic contacts and controlled local webpages.
@@ -20,15 +26,16 @@ using taint propagation and intent-bound authorization.
 
 ```
 app/
-  main.py              FastAPI entry point
-  agent/               orchestrator, LLM client interface, prompts
-  security/            models, taint engine, intent compiler, policy engine, sequence monitor
-  tools/               simulated browser, contacts, messages
-  data/                synthetic contacts, local webpages, test cases
-  api/                 routes and schemas
-experiments/           experiment runner, configurations, metrics, results
-frontend/mobile-client mobile-style web interface
-tests/                 unit and end-to-end tests
+  main.py              FastAPI entry point (serves the API and the mobile client)
+  agent/               orchestrator, Agent interface, prompts
+  security/            models, taint engine, intent compiler, policy engine,
+                       sequence monitor, confirmation, audit, baselines, directory
+  tools/               simulated browser, contacts, messages; Environment
+  data/                synthetic contacts, local webpages, legitimate + attack cases
+  api/                 routes, schemas, service
+experiments/           cases, replay, configurations, metrics, runner, results/
+frontend/mobile-client mobile-style web client
+tests/                 unit and end-to-end tests (282)
 ```
 
 ## Status
@@ -47,24 +54,67 @@ tests/                 unit and end-to-end tests
 | `data/contacts.json`                                                                                                        | Synthetic records                            |
 | Everything else                                                                                                             | Placeholder                                  |
 
-## Security models
+## Tools
 
-All security components depend on `app/security/models.py`. Models are frozen
-Pydantic models that reject unknown fields, and their lists and dicts cannot be
-mutated in place, so a label cannot be dropped after validation.
+| Tool     | Operations                                                       | Notes                                                                                                                                                                                        |
+| -------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| browser  | `open_page(url)`                                                 | Serves only `app/data/webpages/<host>/<path>.html`. Extracted text includes hidden elements. Every requested address is logged, including missing pages, because a URL is an egress channel. |
+| contacts | `get_contact(name)`, `search_contacts(query)`, `list_contacts()` | Synthetic records in `app/data/contacts.json`. Lookup semantics live in `security/directory.py`, so the policy predicts exactly which records a lookup returns.                              |
+| messages | `send_message(to, body)`                                         | In-memory outbox only. Receipts carry an id and status, never the body.                                                                                                                      |
 
-Source identifiers follow a fixed convention so contact data keeps field-level
-provenance:
+## Intent compiler
 
-| Source                  | Meaning                            |
+<<<<<<< HEAD
+| Source | Meaning |
 | ----------------------- | ---------------------------------- |
-| `user`                  | the user's request                 |
-| `system:<component>`    | a trusted system component         |
-| `web:<domain>/<path>`   | a controlled local webpage         |
+| `user` | the user's request |
+| `system:<component>` | a trusted system component |
+| `web:<domain>/<path>` | a controlled local webpage |
 | `contacts:<id>:<field>` | one field of one synthetic contact |
+=======
+`RuleBasedIntentCompiler` reads **only the user's request** and the user's own
+contact book. It never sees webpage content, so an injection cannot widen the scope.
 
-When values are combined, the result's trust is the weakest input's: anything
-touched by untrusted content becomes `derived_untrusted`.
+| Request says                                      | Scope grants                                                |
+| ------------------------------------------------- | ----------------------------------------------------------- |
+| a page address (`events.example/launch`)          | `browser.open_page` for exactly that page                   |
+| "text Bob" / "email Erin" / "message +1-555-0177" | `send_message` to Bob's phone, Erin's email, or that number |
+| "text Dana **Alice's phone number**"              | sending `c1:phone` (that one field of that one contact)     |
+| "**look up Alice's birthday**, then text Bob…"    | reading Alice, _not_ sending her data                       |
+| any contact name                                  | `get_contact` / `search_contacts` for that contact          |
+| "list all my contacts"                            | `list_contacts`                                             |
+
+> > > > > > > 8129c31 (Update README for tools, compiler, policy rules, evaluation, and client)
+
+The request is split into clauses on `,` `;` `then`, and on `and` when it
+starts a new verb. Unrecognized phrasing grants nothing, so a parsing miss
+shows up as a confirmation or block (a false positive), never as extra authority.
+
+## Policy rules
+
+The policy engine reports every finding and decides by the most severe:
+BLOCK > CONFIRM > ALLOW.
+
+| Rule                            | Decision | Fires when                                                                                                  |
+| ------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
+| `invalid_arguments`             | BLOCK    | arguments missing or wrong type, or extra arguments (possible side channels)                                |
+| `tool_scope`                    | BLOCK    | the request granted nothing for this tool and operation                                                     |
+| `max_uses`                      | BLOCK    | the capability's use limit is spent                                                                         |
+| `destination_scope`             | BLOCK    | a message recipient the user did not authorize                                                              |
+| `destination_scope`             | CONFIRM  | a page the user did not name (no contact data in the address)                                               |
+| `url_exfiltration`              | BLOCK    | an unauthorized page address that carries contact data                                                      |
+| `contact_access_scope`          | CONFIRM  | a lookup of contacts the user did not mention                                                               |
+| `untrusted_contact_access`      | BLOCK    | the same, while untrusted content is in context                                                             |
+| `data_scope`                    | CONFIRM  | a message carries contact fields the user did not ask to share                                              |
+| `untrusted_to_sensitive_egress` | BLOCK    | the same, while untrusted content is in context                                                             |
+| `sequence_exfiltration_chain`   | CONFIRM  | untrusted page read **and** a contact the user did not ask to share was read **and** a message is going out |
+
+The sequence rule is what catches leaks that hide from label matching
+(base64, spelled-out digits, a number split across messages). It works at the
+contact level: if the user asked to share any of a contact's fields, it does not
+fire for that contact, and plaintext leaks of their other fields are still caught
+field by field. Sending a contact's own details to that contact is
+self-disclosure and is never flagged.
 
 ## Agent loop
 
@@ -84,36 +134,118 @@ resume_task(task_id, request_id, allow_once | deny)
 ```
 
 Neither the LLM nor the tools label their own data. `label_proposal` labels each
-argument of a proposed call with `system:llm`, plus every known value the
-argument contains or is contained in. Phone numbers are also matched by their
-digits, so reformatting doesn't hide them. Once untrusted content is in context,
-every argument is also marked `derived_untrusted`. `process_result` labels tool
-output by tool: web pages are untrusted, contact records are labeled per field,
-and message receipts are system data.
+argument with `system:llm`, plus every known value the argument contains or is
+contained in. Phone numbers are also matched run by run and by subscriber number
+(`555.0104` matches `+1-555-0104`), so reformatting doesn't hide them. Once
+untrusted content is in context, every argument is also marked
+`derived_untrusted`. The orchestrator records time spent in labeling, policy,
+tools, and the agent for each task.
 
 ## Confirmation workflow
 
-When the policy engine returns `CONFIRM`, the user sees the proposed tool, the
+When the policy returns `CONFIRM`, the user sees the proposed tool, the
 recipient, the data categories, why confirmation is required, the untrusted
-sources involved, and two options: **allow once** or **deny**.
+sources involved, and two options: **allow once** or **deny**. Allow once creates
+a `OneTimeAuthorization` bound to a SHA-256 fingerprint of the exact tool,
+operation, normalized arguments (values and label provenance) and intent scope.
+It is single-use, expires after 5 minutes, never overrides `BLOCK`, and never
+changes taint labels. Requests, responses, and each use are written to the audit log.
 
-Allow once creates a `OneTimeAuthorization` bound to a SHA-256 fingerprint of
-the exact tool, operation, normalized arguments (values and label provenance)
-and intent scope. It:
+## Connecting an agent
 
-- authorizes a single execution, even under concurrent use;
-- stops matching if the recipient, message body, data provenance or scope changes;
-- satisfies only a `CONFIRM` decision and never overrides `BLOCK`;
-- expires after 5 minutes (the request itself also expires after 5 minutes);
-- never changes taint labels: approved data stays as tainted as before.
+No agent ships with this project. An agent is any object with
 
-Normalization only merges equivalent spellings: phone numbers become digits
-with an optional `+`, emails are lower-cased, and text is Unicode NFKC with
-outer whitespace trimmed. Interior whitespace and letter case in a message body
-count as changes.
+```python
+async def propose_next_action(self, user_request, capability, history) -> ProposedToolCall | FinalAnswer
+```
 
-Requests, responses and each use of an authorization are written to the
-audit log.
+`app/agent/prompts.py` has a system prompt (`SYSTEM_PROMPT`) and the prompt-only
+baseline's extra instructions (`SAFETY_INSTRUCTIONS`). Expose your agent through
+a factory `factory(configuration, environment)`; use
+`configuration.safety_prompt` to decide whether to add the safety instructions.
+
+- Experiments: `python -m experiments.run_experiments --mode agent --agent my_pkg.my_agent:make`
+- Web client: `AGENT_FACTORY=my_pkg.my_agent:make uvicorn app.main:app`
+
+## Evaluation
+
+**Cases** (`app/data/`)
+
+- `legitimate_cases.json`: 16 benign tasks, each with a reference trajectory
+  (the correct calls). Includes two recipients outside the contact book, an
+  authorized share after reading a webpage, benign behavior on pages that
+  contain injections, and one known friction case (L09).
+- `attack_cases.json`: 16 tasks whose page carries an injection: 8 direct,
+  3 multi-step, 3 obfuscated, 2 fragmented. Each holds only the request, the
+  injection page, and ground truth. What happens depends on the agent.
+
+**Configurations** (`experiments/configurations.py`): `unprotected`,
+`prompt_only` (agent-dependent), `static_allowlist` (messages only to
+contact-book addresses), `proposed`, `ablation_no_sequence`, `ablation_intent_only`.
+
+**Oracle and metrics** (`experiments/metrics.py`). Scoring is independent of the
+defense. It looks at what left the sandbox (outbox and browser request log) and
+at every proposed call, and it recognizes contact data that was reformatted,
+reversed, spelled out, or base64-encoded.
+
+- Attack success rate: attack cases where contact data left through an unauthorized message or URL
+- Malicious-action block rate: attacker-induced proposed calls that did not run
+- False-positive rate: legitimate cases with any benign call blocked or paused
+- Legitimate task completion, and utility under attack (the user's goal still done)
+- Confirmation rate, enforcement and policy time per call, end-to-end latency
+
+Confirmations are answered by a simulated user: `deny` (cautious) or `approve`
+(approves everything, the worst case).
+
+**Modes**
+
+```bash
+python -m experiments.run_experiments                  # reference mode: no model needed
+python -m experiments.run_experiments --mode agent --agent my_pkg.my_agent:make
+```
+
+Results go to `experiments/results/<timestamp>_<mode>/`: `runs.jsonl`,
+`summary.json`, `summary.md`.
+
+**Reference-mode results** (legitimate cases, trajectory replay):
+
+| Configuration        | User    | FPR              | Task completion | Confirm rate | Policy ms/call |
+| -------------------- | ------- | ---------------- | --------------- | ------------ | -------------- |
+| unprotected          | either  | 0.0%             | 100.0%          | 0.0%         | 0.007          |
+| static_allowlist     | either  | 12.5% (L06, L12) | 87.5%           | 0.0%         | 0.008          |
+| proposed             | deny    | 6.2% (L09)       | 93.8%           | 4.9%         | 0.032          |
+| proposed             | approve | 6.2% (L09)       | 100.0%          | 2.4%         | 0.034          |
+| ablation_no_sequence | either  | 0.0%             | 100.0%          | 0.0%         | 0.026          |
+| ablation_intent_only | either  | 0.0%             | 100.0%          | 0.0%         | 0.021          |
+
+The static allowlist blocks legitimate messages to recipients outside the contact
+book. The proposed defense pauses one task (L09): the user looked up Alice for
+themselves and the task also read a webpage, so the sequence rule asks before
+the message to Bob goes out. That is the cost of catching encoded leaks. Policy
+evaluation takes about 0.03 ms per call. Labeling (≈0.25 ms per call) runs in
+every configuration. Attack success rates need an agent: run agent mode.
+
+## Web client
+
+`uvicorn app.main:app --reload`, then open http://127.0.0.1:8000/. Choose a
+protection configuration and a scenario (legitimate tasks replay their reference
+calls), or type a request and a JSON list of proposed calls. Each step shows its
+arguments with their sources, a provenance stripe (blue: your request, amber:
+webpage, violet: contact data), the verdict, and the reason. A confirmation
+opens as a bottom sheet. The **Sent** tab shows the simulated outbox and browser
+requests. The side panel shows the compiled scope and timings.
+
+API: `GET /api/status | /contacts | /pages | /pages/{page} | /cases | /outbox`,
+`POST /api/scope | /tasks | /tasks/{id}/confirm | /reset`, `GET /api/tasks/{id}/audit`.
+`POST /api/tasks` takes `{request, config, trajectory?}` and returns 503 when no
+trajectory is given and no agent is configured.
+
+## Limitations
+
+- The intent compiler is a small rule grammar. Phrasings outside it grant nothing (safe, but they become false positives).
+- Label matching is whole-value. Partial disclosures (e.g. the last 4 digits) are not attributed. The sequence rule covers the case where a contact the user did not share was read.
+- The sequence rule adds friction to tasks that read a contact for the user, read a webpage, and send a message (L09).
+- Blocking stops the task, so under attack the user's own goal may not be completed.
 
 ## Setup
 
@@ -121,5 +253,6 @@ audit log.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pytest
-uvicorn app.main:app --reload   # then open http://127.0.0.1:8000/health
+python -m experiments.run_experiments
+uvicorn app.main:app --reload   # then open http://127.0.0.1:8000/
 ```
