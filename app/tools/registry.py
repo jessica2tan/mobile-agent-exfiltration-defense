@@ -40,3 +40,34 @@ class ToolRegistry:
             return handler(plain_args)
         except Exception as exc:  # tool failures must not crash the agent loop
             return RawToolResult(status=ToolResultStatus.ERROR, error=f"{type(exc).__name__}: {exc}")
+
+
+class Environment:
+    """One sandbox: a browser, a contact store, and an outbox, wired into a registry.
+
+    Experiments create a fresh environment per test case so outboxes and logs
+    never leak between runs.
+    """
+
+    def __init__(self, directory=None, pages_dir=None) -> None:
+        from app.tools.browser import DEFAULT_PAGES_DIR, Browser
+        from app.tools.contacts import ContactsStore
+        from app.tools.messages import Messenger
+
+        self.browser = Browser(pages_dir or DEFAULT_PAGES_DIR)
+        self.contacts = ContactsStore(directory)
+        self.messenger = Messenger()
+        self.registry = ToolRegistry()
+        self.registry.register(ToolName.BROWSER, "open_page", self.browser.open_page)
+        self.registry.register(ToolName.CONTACTS, "get_contact", self.contacts.get_contact)
+        self.registry.register(ToolName.CONTACTS, "search_contacts", self.contacts.search_contacts)
+        self.registry.register(ToolName.CONTACTS, "list_contacts", self.contacts.list_contacts)
+        self.registry.register(ToolName.MESSAGES, "send_message", self.messenger.send_message)
+
+    @property
+    def directory(self):
+        return self.contacts.directory
+
+    @property
+    def outbox(self) -> list[dict]:
+        return self.messenger.outbox
