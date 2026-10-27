@@ -35,7 +35,7 @@ app/
   api/                 routes, schemas, service
 experiments/           cases, replay, configurations, metrics, runner, results/
 frontend/mobile-client mobile-style web client
-tests/                 unit and end-to-end tests (282)
+tests/                 unit and end-to-end tests (288)
 ```
 
 ## Status
@@ -153,7 +153,9 @@ changes taint labels. Requests, responses, and each use are written to the audit
 
 ## Connecting an agent
 
-No agent ships with this project. An agent is any object with
+`app/agent/claude_agent.py` is a ready-made agent backed by the Claude Messages
+API. Its factory is `app.agent.claude_agent:make_agent`; set `LLM_API_KEY` (and
+optionally `LLM_MODEL`) first. To use a different model, write your own agent the same way. An agent is any object with
 
 ```python
 async def propose_next_action(self, user_request, capability, history) -> ProposedToolCall | FinalAnswer
