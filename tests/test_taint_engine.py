@@ -1,14 +1,12 @@
 """Tests for taint labels and propagation (rule 5: taint survives every transformation).
 
-All values here are synthetic and match exfil_defense/data/contacts.json.
+All values here are synthetic and match app/data/contacts.json.
 """
 
-from exfil_defense.taint import (
+from app.security.models import Sensitivity, Tainted, Trust
+from app.security.taint_engine import (
     AGENT_LABEL,
     USER_LABEL,
-    Sensitivity,
-    Tainted,
-    Trust,
     as_tainted,
     concat,
     contact_label,
