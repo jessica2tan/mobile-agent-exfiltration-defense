@@ -33,12 +33,32 @@ tests/                 unit and end-to-end tests
 
 ## Status
 
-| Component                                                   | Status              |
-| ----------------------------------------------------------- | ------------------- |
-| `security/models.py` (Pydantic), `security/taint_engine.py` | Implemented, tested |
-| `GET /health`                                               | Implemented, tested |
-| `data/contacts.json`                                        | Synthetic records   |
-| Everything else                                             | Placeholder         |
+| Component                                                                                                                   | Status              |
+| --------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `security/models.py`: taint labels, labeled values, tool calls/results, intent capabilities, policy decisions, audit events | Implemented, tested |
+| `security/taint_engine.py`: label constructors and propagation (copy, extract, concat, summarize, format)                   | Implemented, tested |
+| `GET /health`                                                                                                               | Implemented, tested |
+| `data/contacts.json`                                                                                                        | Synthetic records   |
+| Everything else                                                                                                             | Placeholder         |
+
+## Security models
+
+All security components depend on `app/security/models.py`. Models are frozen
+Pydantic models that reject unknown fields, and their lists and dicts cannot be
+mutated in place, so a label cannot be dropped after validation.
+
+Source identifiers follow a fixed convention so contact data keeps field-level
+provenance:
+
+| Source                  | Meaning                            |
+| ----------------------- | ---------------------------------- |
+| `user`                  | the user's request                 |
+| `system:<component>`    | a trusted system component         |
+| `web:<domain>/<path>`   | a controlled local webpage         |
+| `contacts:<id>:<field>` | one field of one synthetic contact |
+
+When values are combined, the result's trust is the weakest input's: anything
+touched by untrusted content becomes `derived_untrusted`.
 
 ## Setup
 

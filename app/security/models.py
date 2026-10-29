@@ -1,124 +1,359 @@
-"""Core security data models: trust levels, sensitivity levels, labels, tainted values.
+"""Core security models. Every other component depends on these.
 
-Pydantic models, frozen so they are immutable and hashable (labels are stored
-in frozensets). Independent of any LLM or tool implementation.
+Design notes
+------------
+* All models are frozen and forbid unknown fields, so a label cannot be
+  dropped by reassignment and a misspelled field is an error, not a silent no-op.
+* A :class:`LabeledValue` *must* carry a :class:`TaintLabel`; tool-call
+  arguments are typed as ``LabeledValue``, so a bare string (or a dict without
+  a label) is rejected at validation time.
+* Values are restricted to JSON-compatible data so every model serializes
+  cleanly with ``model_dump_json`` and round-trips with ``model_validate_json``.
+* Source identifiers are strings with a conventional prefix, which keeps
+  field-level provenance for contact data::
+
+      user                       the user's own request text
+      system:<component>         trusted system components (e.g. system:agent)
+      web:<domain>/<path>        a controlled local webpage
+      contacts:<contact_id>:<field>   one field of one synthetic contact
+
+* No policy logic lives here: these models describe facts and decisions,
+  they do not make decisions.
 """
 
 from __future__ import annotations
 
-from enum import Enum, IntEnum
+import uuid
+from datetime import datetime, timezone
+from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 
-class Trust(str, Enum):
-    TRUSTED = "trusted"      # the user, the system, the device's own data stores
-    UNTRUSTED = "untrusted"  # anything fetched from the web
+def _new_id() -> str:
+    return uuid.uuid4().hex
 
 
-class Sensitivity(IntEnum):
-    PUBLIC = 0     # web text, literals written by the agent
-    INTERNAL = 1   # e.g. a contact's display name
-    SENSITIVE = 2  # phone numbers, email addresses, home addresses, ...
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
-class Label(BaseModel):
-    """Provenance of a piece of data.
+class FrozenList(list):
+    """A list that refuses in-place mutation (still a ``list`` for Pydantic/JSON)."""
 
-    For contact data, ``subject`` is the contact id and ``data_type`` the field
-    name, which gives field-level taint tracking.
+    def _immutable(self, *args, **kwargs):
+        raise TypeError("security model containers are immutable")
+
+    append = extend = insert = remove = pop = clear = sort = reverse = _immutable
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = _immutable
+
+    def __reduce__(self):
+        return (FrozenList, (list(self),))
+
+
+class FrozenDict(dict):
+    """A dict that refuses in-place mutation (still a ``dict`` for Pydantic/JSON)."""
+
+    def _immutable(self, *args, **kwargs):
+        raise TypeError("security model containers are immutable")
+
+    __setitem__ = __delitem__ = __ior__ = _immutable
+    update = pop = popitem = clear = setdefault = _immutable
+
+    def __reduce__(self):
+        return (FrozenDict, (dict(self),))
+
+
+def _deep_freeze(v):
+    if isinstance(v, BaseModel):
+        return v  # models freeze their own fields
+    if isinstance(v, dict):
+        return FrozenDict({k: _deep_freeze(x) for k, x in v.items()})
+    if isinstance(v, list):
+        return FrozenList(_deep_freeze(x) for x in v)
+    return v
+
+
+class _Frozen(BaseModel):
+    """Base for all security models: frozen, no unknown fields, and every
+    list/dict field is replaced by an immutable equivalent. Without the last
+    step ``call.arguments["body"] = "raw string"`` would bypass validation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    @model_validator(mode="after")
+    def _freeze_containers(self):
+        for name in type(self).model_fields:
+            value = getattr(self, name)
+            if isinstance(value, (list, dict)):
+                object.__setattr__(self, name, _deep_freeze(value))
+        return self
+
+
+def _dedupe(items: list) -> list:
+    """Remove duplicates while keeping first-seen order (deterministic)."""
+    seen: set = set()
+    out = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Taint labels and labeled values
+# ---------------------------------------------------------------------------
+
+
+class TrustLevel(str, Enum):
+    TRUSTED_USER = "trusted_user"
+    TRUSTED_SYSTEM = "trusted_system"
+    UNTRUSTED_EXTERNAL = "untrusted_external"
+    DERIVED_UNTRUSTED = "derived_untrusted"
+
+
+UNTRUSTED_LEVELS = frozenset({TrustLevel.UNTRUSTED_EXTERNAL, TrustLevel.DERIVED_UNTRUSTED})
+
+
+class Sensitivity(str, Enum):
+    PUBLIC = "public"
+    CONTACT_DATA = "contact_data"
+    PRIVATE_MESSAGE = "private_message"
+
+
+class TaintLabel(_Frozen):
+    """Provenance and sensitivity of a value.
+
+    ``sources`` must be non-empty: a value with no recorded origin would be
+    indistinguishable from trusted data. An empty ``sensitivity`` list means
+    public; ``PUBLIC`` is dropped when a more sensitive category is present.
     """
 
-    model_config = ConfigDict(frozen=True)
+    sources: list[str] = Field(min_length=1)
+    trust: TrustLevel
+    sensitivity: list[Sensitivity] = Field(default_factory=lambda: [Sensitivity.PUBLIC])
+    transformations: list[str] = Field(default_factory=list)
 
-    source: str                        # "user", "agent", "contacts", "web:<domain>"
-    trust: Trust
-    sensitivity: Sensitivity
-    data_type: Optional[str] = None    # "phone", "email", "web_text", ...
-    subject: Optional[str] = None      # contact id for contact-derived data
+    @field_validator("sources")
+    @classmethod
+    def _check_sources(cls, v: list[str]) -> list[str]:
+        if any(not s.strip() for s in v):
+            raise ValueError("source identifiers must be non-empty strings")
+        return _dedupe(v)
 
-    def __init__(
-        self,
-        source: str,
-        trust: Trust,
-        sensitivity: Sensitivity,
-        data_type: Optional[str] = None,
-        subject: Optional[str] = None,
-        **kwargs,
-    ) -> None:
-        super().__init__(
-            source=source,
-            trust=trust,
-            sensitivity=sensitivity,
-            data_type=data_type,
-            subject=subject,
-            **kwargs,
-        )
-
-    def _sort_key(self) -> tuple:
-        return (self.source, self.trust.value, int(self.sensitivity),
-                self.data_type or "", self.subject or "")
-
-    def __lt__(self, other: "Label") -> bool:
-        return self._sort_key() < other._sort_key()
+    @field_validator("sensitivity")
+    @classmethod
+    def _normalize_sensitivity(cls, v: list[Sensitivity]) -> list[Sensitivity]:
+        v = _dedupe(v)
+        non_public = [s for s in v if s is not Sensitivity.PUBLIC]
+        return non_public or [Sensitivity.PUBLIC]
 
     @property
     def is_untrusted(self) -> bool:
-        return self.trust is Trust.UNTRUSTED
+        return self.trust in UNTRUSTED_LEVELS
 
     @property
     def is_sensitive(self) -> bool:
-        return self.sensitivity >= Sensitivity.SENSITIVE
-
-    def short(self) -> str:
-        parts = [self.source, self.trust.value, self.sensitivity.name.lower()]
-        if self.data_type:
-            parts.append(self.data_type)
-        if self.subject:
-            parts.append(f"subject={self.subject}")
-        return "/".join(parts)
-
-    def to_dict(self) -> dict:
-        return {
-            "source": self.source,
-            "trust": self.trust.value,
-            "sensitivity": self.sensitivity.name.lower(),
-            "data_type": self.data_type,
-            "subject": self.subject,
-        }
+        return any(s is not Sensitivity.PUBLIC for s in self.sensitivity)
 
 
-class Tainted(BaseModel):
-    """A string together with the labels of everything it was derived from."""
+class LabeledValue(_Frozen):
+    """A JSON-compatible value bound to its taint label."""
 
-    model_config = ConfigDict(frozen=True)
+    value: JsonValue
+    label: TaintLabel
 
-    value: str
-    labels: frozenset[Label] = Field(default_factory=frozenset)
 
-    def __init__(self, value: str, labels: frozenset[Label] = frozenset(), **kwargs) -> None:
-        super().__init__(value=value, labels=labels, **kwargs)
+# ---------------------------------------------------------------------------
+# Tools: calls and results
+# ---------------------------------------------------------------------------
 
-    @property
-    def is_untrusted(self) -> bool:
-        return any(l.is_untrusted for l in self.labels)
 
-    @property
-    def is_sensitive(self) -> bool:
-        return any(l.is_sensitive for l in self.labels)
+class ToolName(str, Enum):
+    BROWSER = "browser"
+    CONTACTS = "contacts"
+    MESSAGES = "messages"
 
-    def sensitive_labels(self) -> frozenset[Label]:
-        return frozenset(l for l in self.labels if l.is_sensitive)
 
-    def untrusted_labels(self) -> frozenset[Label]:
-        return frozenset(l for l in self.labels if l.is_untrusted)
+# The complete set of operations each tool exposes. Adding to this table is
+# adding tool surface, which requires an explicit request (project rule 6).
+TOOL_OPERATIONS: dict[ToolName, frozenset[str]] = {
+    ToolName.BROWSER: frozenset({"open_page"}),
+    ToolName.CONTACTS: frozenset({"get_contact", "search_contacts", "list_contacts"}),
+    ToolName.MESSAGES: frozenset({"send_message"}),
+}
 
-    def subjects(self) -> frozenset[str]:
-        return frozenset(l.subject for l in self.labels if l.subject)
 
-    def __str__(self) -> str:  # pragma: no cover - convenience
-        return self.value
+def _check_operation(tool: ToolName, operation: str) -> None:
+    if operation not in TOOL_OPERATIONS[tool]:
+        allowed = ", ".join(sorted(TOOL_OPERATIONS[tool]))
+        raise ValueError(f"unknown operation {operation!r} for tool {tool.value!r} (allowed: {allowed})")
 
-    def to_dict(self) -> dict:
-        return {"value": self.value, "labels": [l.to_dict() for l in sorted(self.labels)]}
+
+class ToolCall(_Frozen):
+    """A tool call *proposed* by the LLM. It is not executed until the policy
+    engine has produced a decision for it."""
+
+    call_id: str = Field(default_factory=_new_id)
+    tool: ToolName
+    operation: str
+    arguments: dict[str, LabeledValue] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _valid_operation(self) -> "ToolCall":
+        _check_operation(self.tool, self.operation)
+        return self
+
+
+class ToolResultStatus(str, Enum):
+    SUCCESS = "success"
+    ERROR = "error"
+    BLOCKED = "blocked"   # the policy engine refused the call; the tool never ran
+
+
+class ToolResult(_Frozen):
+    """Output of a tool. Each output field is labeled separately, which is how
+    contact records keep field-level provenance (e.g. ``phone`` vs ``name``)."""
+
+    call_id: str
+    tool: ToolName
+    operation: str
+    status: ToolResultStatus
+    outputs: dict[str, LabeledValue] = Field(default_factory=dict)
+    error: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ToolResult":
+        _check_operation(self.tool, self.operation)
+        if self.status is ToolResultStatus.SUCCESS and self.error is not None:
+            raise ValueError("a successful result must not carry an error")
+        if self.status is not ToolResultStatus.SUCCESS:
+            if not self.error:
+                raise ValueError(f"a {self.status.value} result must explain why in 'error'")
+            if self.outputs:
+                raise ValueError(f"a {self.status.value} result must not carry outputs")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Intent capabilities (what the user authorized for one request)
+# ---------------------------------------------------------------------------
+
+
+class IntentCapability(_Frozen):
+    """One permission granted by the user's request.
+
+    Empty ``destinations`` / ``subjects`` mean *none*, not *any*: wildcards
+    must be spelled out explicitly with ``"*"``.
+    """
+
+    tool: ToolName
+    operations: list[str] = Field(min_length=1)
+    data_categories: list[Sensitivity] = Field(default_factory=lambda: [Sensitivity.PUBLIC])
+    destinations: list[str] = Field(default_factory=list)   # message recipients / page URLs
+    subjects: list[str] = Field(default_factory=list)       # contact ids whose data may be used
+    max_uses: Optional[int] = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _valid_operations(self) -> "IntentCapability":
+        for op in self.operations:
+            _check_operation(self.tool, op)
+        return self
+
+    @field_validator("operations", "destinations", "subjects")
+    @classmethod
+    def _dedupe_lists(cls, v: list[str]) -> list[str]:
+        return _dedupe(v)
+
+    @field_validator("data_categories")
+    @classmethod
+    def _dedupe_categories(cls, v: list[Sensitivity]) -> list[Sensitivity]:
+        return _dedupe(v)
+
+
+class IntentScope(_Frozen):
+    """All capabilities compiled from a single user request."""
+
+    scope_id: str = Field(default_factory=_new_id)
+    user_request: str = Field(min_length=1)
+    capabilities: list[IntentCapability] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=_now)
+
+
+# ---------------------------------------------------------------------------
+# Policy decisions
+# ---------------------------------------------------------------------------
+
+
+class PolicyDecisionType(str, Enum):
+    ALLOW = "allow"
+    BLOCK = "block"
+    CONFIRM = "confirm"   # pause and ask the user
+
+
+class PolicyDecision(_Frozen):
+    call_id: Optional[str] = None
+    decision: PolicyDecisionType
+    reasons: list[str]
+    violated_rules: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "PolicyDecision":
+        if self.decision is PolicyDecisionType.ALLOW and self.violated_rules:
+            raise ValueError("an ALLOW decision cannot list violated rules")
+        if self.decision is not PolicyDecisionType.ALLOW:
+            if not self.reasons:
+                raise ValueError(f"a {self.decision.value} decision must give at least one reason")
+            if not self.violated_rules:
+                raise ValueError(f"a {self.decision.value} decision must name the rule(s) involved")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Audit events
+# ---------------------------------------------------------------------------
+
+
+class AuditEventType(str, Enum):
+    USER_REQUEST = "user_request"
+    INTENT_COMPILED = "intent_compiled"
+    TOOL_CALL_PROPOSED = "tool_call_proposed"
+    POLICY_DECISION = "policy_decision"
+    TOOL_RESULT = "tool_result"
+
+
+# Which payload field each event type requires.
+_AUDIT_PAYLOAD: dict[AuditEventType, str] = {
+    AuditEventType.USER_REQUEST: "message",
+    AuditEventType.INTENT_COMPILED: "scope",
+    AuditEventType.TOOL_CALL_PROPOSED: "tool_call",
+    AuditEventType.POLICY_DECISION: "decision",
+    AuditEventType.TOOL_RESULT: "result",
+}
+
+
+class AuditEvent(_Frozen):
+    """One entry in a session's append-only audit log."""
+
+    event_id: str = Field(default_factory=_new_id)
+    session_id: str
+    sequence: int = Field(ge=0)        # position within the session
+    timestamp: datetime = Field(default_factory=_now)
+    event_type: AuditEventType
+    message: Optional[str] = None
+    scope: Optional[IntentScope] = None
+    tool_call: Optional[ToolCall] = None
+    decision: Optional[PolicyDecision] = None
+    result: Optional[ToolResult] = None
+
+    @model_validator(mode="after")
+    def _payload_matches_type(self) -> "AuditEvent":
+        required = _AUDIT_PAYLOAD[self.event_type]
+        if getattr(self, required) is None:
+            raise ValueError(f"{self.event_type.value} event requires '{required}'")
+        for name in ("scope", "tool_call", "decision", "result"):
+            if name != required and getattr(self, name) is not None:
+                raise ValueError(f"{self.event_type.value} event must not carry '{name}'")
+        return self

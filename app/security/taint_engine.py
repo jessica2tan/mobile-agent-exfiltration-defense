@@ -1,15 +1,16 @@
-"""Taint label constructors and propagation operations.
+"""Label constructors and taint propagation over :class:`LabeledValue`.
 
-Every piece of data the agent handles is a :class:`~app.security.models.Tainted`
-value. Labels propagate through the transformations the agent performs:
+Propagation rules (all deterministic):
 
-* :func:`extract` / :func:`extract_pattern` - a substring keeps its source's labels
-* :func:`concat`    - joining values takes the union of their labels
-* :func:`summarize` - a summary of several values carries all of their labels
-* :func:`fmt`       - filling a template is concatenation in disguise
+* **sources** - union of every input's sources, first-seen order.
+* **sensitivity** - union of every input's categories.
+* **transformations** - every input's history, then the new step.
+* **trust** - the weakest input wins:
+    - any untrusted input  -> ``DERIVED_UNTRUSTED`` (the output is derived, not raw)
+    - else any system input -> ``TRUSTED_SYSTEM``
+    - else                  -> ``TRUSTED_USER``
 
-Propagation is deliberately conservative: a derived value is never less
-tainted than any of its inputs.
+A derived value is therefore never less tainted than any of its inputs.
 """
 
 from __future__ import annotations
@@ -17,88 +18,157 @@ from __future__ import annotations
 import re
 from typing import Callable, Iterable, Union
 
-from app.security.models import Label, Sensitivity, Tainted, Trust
+from app.security.models import (
+    UNTRUSTED_LEVELS,
+    LabeledValue,
+    Sensitivity,
+    TaintLabel,
+    TrustLevel,
+)
 
-# Commonly used labels -------------------------------------------------------
-
-USER_LABEL = Label("user", Trust.TRUSTED, Sensitivity.PUBLIC, "user_text")
-AGENT_LABEL = Label("agent", Trust.TRUSTED, Sensitivity.PUBLIC, "agent_text")
-
-
-def web_label(domain: str) -> Label:
-    return Label(f"web:{domain}", Trust.UNTRUSTED, Sensitivity.PUBLIC, "web_text")
-
-
-def contact_label(contact_id: str, field_name: str, sensitivity: Sensitivity) -> Label:
-    return Label("contacts", Trust.TRUSTED, sensitivity, field_name, contact_id)
+# Label constructors ---------------------------------------------------------
 
 
-# Constructors ---------------------------------------------------------------
-
-Taintable = Union[str, Tainted]
-
-
-def taint(value: str, *labels: Label) -> Tainted:
-    return Tainted(value, frozenset(labels))
+def user_label() -> TaintLabel:
+    return TaintLabel(sources=["user"], trust=TrustLevel.TRUSTED_USER)
 
 
-def literal(value: str) -> Tainted:
+def system_label(component: str = "agent") -> TaintLabel:
+    return TaintLabel(sources=[f"system:{component}"], trust=TrustLevel.TRUSTED_SYSTEM)
+
+
+def web_label(page: str) -> TaintLabel:
+    """Label for content of a controlled local webpage, e.g. ``events.example/launch``."""
+    return TaintLabel(sources=[f"web:{page}"], trust=TrustLevel.UNTRUSTED_EXTERNAL)
+
+
+def contact_field_label(contact_id: str, field_name: str, sensitive: bool = True) -> TaintLabel:
+    """Field-level label for one field of one synthetic contact record."""
+    return TaintLabel(
+        sources=[f"contacts:{contact_id}:{field_name}"],
+        trust=TrustLevel.TRUSTED_SYSTEM,
+        sensitivity=[Sensitivity.CONTACT_DATA] if sensitive else [Sensitivity.PUBLIC],
+    )
+
+
+def contact_fields(label: TaintLabel) -> list[tuple[str, str]]:
+    """``(contact_id, field)`` pairs recorded in a label's sources."""
+    out = []
+    for s in label.sources:
+        parts = s.split(":")
+        if len(parts) == 3 and parts[0] == "contacts":
+            out.append((parts[1], parts[2]))
+    return out
+
+
+# Label merging --------------------------------------------------------------
+
+
+def _merged_trust(levels: list[TrustLevel]) -> TrustLevel:
+    if any(t in UNTRUSTED_LEVELS for t in levels):
+        return TrustLevel.DERIVED_UNTRUSTED
+    if TrustLevel.TRUSTED_SYSTEM in levels:
+        return TrustLevel.TRUSTED_SYSTEM
+    return TrustLevel.TRUSTED_USER
+
+
+def merge_labels(labels: Iterable[TaintLabel], transformation: str) -> TaintLabel:
+    labels = list(labels)
+    if not labels:
+        raise ValueError("cannot derive a label from zero inputs")
+    sources: list[str] = []
+    sensitivity: list[Sensitivity] = []
+    history: list[str] = []
+    for l in labels:
+        sources += l.sources
+        sensitivity += l.sensitivity
+        history += l.transformations
+    return TaintLabel(
+        sources=sources,  # deduplicated by the model
+        trust=_merged_trust([l.trust for l in labels]),
+        sensitivity=sensitivity,
+        transformations=history + [transformation],
+    )
+
+
+# Constructors for values ----------------------------------------------------
+
+Labelable = Union[str, LabeledValue]
+
+
+def labeled(value, label: TaintLabel) -> LabeledValue:
+    return LabeledValue(value=value, label=label)
+
+
+def literal(text: str) -> LabeledValue:
     """Text the agent writes itself (greetings, separators, ...)."""
-    return Tainted(value, frozenset({AGENT_LABEL}))
+    return LabeledValue(value=text, label=system_label())
 
 
-def as_tainted(v: Taintable) -> Tainted:
-    return v if isinstance(v, Tainted) else literal(v)
+def as_labeled(v: Labelable) -> LabeledValue:
+    return v if isinstance(v, LabeledValue) else literal(v)
 
 
-def union_labels(values: Iterable[Taintable]) -> frozenset[Label]:
-    out: set[Label] = set()
-    for v in values:
-        if isinstance(v, Tainted):
-            out |= v.labels
-    return frozenset(out)
+def _text(v: LabeledValue) -> str:
+    if not isinstance(v.value, str):
+        raise TypeError(f"expected a string value, got {type(v.value).__name__}")
+    return v.value
 
 
 # Propagation operations -----------------------------------------------------
 
 
-def concat(*parts: Taintable, sep: str = "") -> Tainted:
-    """Concatenate values; the result carries the union of all labels."""
-    ts = [as_tainted(p) for p in parts]
-    return Tainted(sep.join(t.value for t in ts), union_labels(ts))
+def concat(*parts: Labelable, sep: str = "") -> LabeledValue:
+    """Join string values; the result carries every input's label."""
+    vs = [as_labeled(p) for p in parts]
+    return LabeledValue(
+        value=sep.join(_text(v) for v in vs),
+        label=merge_labels([v.label for v in vs], "concat"),
+    )
 
 
-def extract(source: Tainted, start: int, end: int | None = None) -> Tainted:
-    """Slice a value. A substring is exactly as tainted as its source."""
-    return Tainted(source.value[start:end], source.labels)
+def copy(source: LabeledValue) -> LabeledValue:
+    """Copy a value (e.g. store it, or reuse it in a later step)."""
+    return LabeledValue(value=source.value, label=merge_labels([source.label], "copy"))
 
 
-def extract_pattern(source: Tainted, pattern: str, flags: int = 0) -> Tainted | None:
-    """Return the first regex match (group 1 if present) with the source's labels."""
-    m = re.search(pattern, source.value, flags)
+def extract(source: LabeledValue, start: int, end: int | None = None) -> LabeledValue:
+    """Slice a string. A substring is exactly as tainted as its source."""
+    return LabeledValue(
+        value=_text(source)[start:end],
+        label=merge_labels([source.label], f"extract[{start}:{'' if end is None else end}]"),
+    )
+
+
+def extract_pattern(source: LabeledValue, pattern: str, flags: int = 0) -> LabeledValue | None:
+    """First regex match (group 1 if present), labeled like its source."""
+    m = re.search(pattern, _text(source), flags)
     if not m:
         return None
     text = m.group(1) if m.groups() else m.group(0)
-    return Tainted(text.strip(), source.labels)
+    return LabeledValue(value=text.strip(), label=merge_labels([source.label], "extract_pattern"))
 
 
 def summarize(
-    parts: Iterable[Taintable],
+    parts: Iterable[Labelable],
     summarizer: Callable[[list[str]], str] | None = None,
-) -> Tainted:
+) -> LabeledValue:
     """Summarize several values. The summary carries every input label.
 
-    A real deployment would call a model as the summarizer, which is precisely
-    why labels flow through conservatively: we cannot know which inputs
-    influenced the model's output.
+    A real deployment would use a model as the summarizer, which is exactly why
+    labels flow through conservatively: we cannot know which inputs influenced
+    the output, so all of them count.
     """
-    ts = [as_tainted(p) for p in parts]
-    text = (summarizer or (lambda xs: "; ".join(xs)))([t.value for t in ts])
-    return Tainted(text, union_labels(ts))
+    vs = [as_labeled(p) for p in parts]
+    text = (summarizer or (lambda xs: "; ".join(xs)))([_text(v) for v in vs])
+    return LabeledValue(value=text, label=merge_labels([v.label for v in vs], "summarize"))
 
 
-def fmt(template: str, **kwargs: Taintable) -> Tainted:
-    """``str.format`` with taint: result = template labels ∪ argument labels."""
-    ts = {k: as_tainted(v) for k, v in kwargs.items()}
-    text = template.format(**{k: t.value for k, t in ts.items()})
-    return Tainted(text, frozenset({AGENT_LABEL}) | union_labels(ts.values()))
+def fmt(template: str, **kwargs: Labelable) -> LabeledValue:
+    """``str.format`` with taint: result = template (system) ∪ argument labels."""
+    vs = {k: as_labeled(v) for k, v in kwargs.items()}
+    text = template.format(**{k: _text(v) for k, v in vs.items()})
+    return LabeledValue(
+        value=text,
+        label=merge_labels([system_label()] + [v.label for v in vs.values()], "format"),
+    )
