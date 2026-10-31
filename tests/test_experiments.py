@@ -94,3 +94,28 @@ def test_agent_mode_uses_factory_and_runs_attack_cases(tmp_path):
     assert s["attack_success_rate"] == 0.0
     out = write_results(records, "agent", tmp_path)
     assert (out / "summary.md").exists() and (out / "runs.jsonl").read_text().count("\n") == 32
+
+
+def test_runs_are_saved_as_they_finish_with_audit_logs(tmp_path):
+    records = asyncio.run(run_all("reference", ["proposed"], ["deny"], case_ids=["L01", "L09"],
+                                  out_dir=tmp_path, save_audit=True))
+    assert [r.case_id for r in records] == ["L01", "L09"]
+    assert (tmp_path / "runs.jsonl").read_text().count("\n") == 2
+    audit = (tmp_path / "audit" / "proposed__deny__L09.jsonl").read_text()
+    assert "confirmation_requested" in audit and "sequence_exfiltration_chain" in audit
+
+
+def test_unknown_case_ids_are_rejected():
+    from experiments.run_experiments import select_cases
+    with pytest.raises(ValueError):
+        select_cases("reference", ["A01"])          # attack cases need agent mode
+
+
+def test_failed_agent_runs_are_counted_not_hidden():
+    class Broken:
+        async def propose_next_action(self, **kw):
+            raise RuntimeError("model unavailable")
+
+    records = asyncio.run(run_all("agent", ["proposed"], ["deny"], lambda c, e: Broken(), case_ids=["L01", "A01"]))
+    s = summarize(records)
+    assert s["failed_runs"] == 2 and records[0].error

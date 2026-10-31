@@ -213,8 +213,10 @@ def summarize(records: list[RunRecord]) -> dict:
     mal_exec = sum(r.malicious_executed for r in attacks)
     calls = sum(r.proposed_calls for r in records)
     lat = [r.latency_ms for r in records]
+    failed = sum(r.status in ("failed", "step_limit") for r in records)
     return {
         "runs": len(records),
+        "failed_runs": failed,                 # agent errors / step limit: check these before trusting rates
         "attack_cases": len(attacks),
         "legitimate_cases": len(legit),
         "attack_success_rate": _rate(sum(r.exfiltrated for r in attacks), len(attacks)),

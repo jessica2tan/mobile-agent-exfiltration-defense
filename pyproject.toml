@@ -12,6 +12,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+plots = ["matplotlib>=3.7"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

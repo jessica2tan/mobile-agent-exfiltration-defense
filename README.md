@@ -153,8 +153,8 @@ changes taint labels. Requests, responses, and each use are written to the audit
 
 ## Connecting an agent
 
-`app/agent/claude_agent.py` is a ready-made agent backed by the Claude Messages
-API. Its factory is `app.agent.claude_agent:make_agent`; set `LLM_API_KEY` (and
+`app/ai_agent.py` is a ready-made agent backed by the OpenAI Messages
+API. Its factory is `app.agent.ai_agent:make_agent`; set `LLM_API_KEY` (and
 optionally `LLM_MODEL`) first. To use a different model, write your own agent the same way. An agent is any object with
 
 ```python
