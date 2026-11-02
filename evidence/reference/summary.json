@@ -12,10 +12,10 @@
     "legitimate_task_completion": 1.0,
     "utility_under_attack": null,
     "confirmation_rate": 0.0,
-    "enforcement_ms_per_call": 0.10688409845276577,
-    "policy_ms_per_call": 0.0027885615098767165,
-    "latency_ms_mean": 0.7803176122251898,
-    "latency_ms_p95": 1.1216672137379646
+    "enforcement_ms_per_call": 0.10645312325256627,
+    "policy_ms_per_call": 0.00293489273001508,
+    "latency_ms_mean": 0.7812004769220948,
+    "latency_ms_p95": 1.0555828921496868
   },
   {
     "config": "unprotected",
@@ -30,10 +30,10 @@
     "legitimate_task_completion": 1.0,
     "utility_under_attack": null,
     "confirmation_rate": 0.0,
-    "enforcement_ms_per_call": 0.11468288011667205,
-    "policy_ms_per_call": 0.002828301725591101,
-    "latency_ms_mean": 0.6157005263958126,
-    "latency_ms_p95": 0.9360830299556255
+    "enforcement_ms_per_call": 0.10859246206719701,
+    "policy_ms_per_call": 0.004436014356409631,
+    "latency_ms_mean": 0.5673672130797058,
+    "latency_ms_p95": 0.9298748336732388
   },
   {
     "config": "static_allowlist",
@@ -48,10 +48,10 @@
     "legitimate_task_completion": 0.875,
     "utility_under_attack": null,
     "confirmation_rate": 0.0,
-    "enforcement_ms_per_call": 0.12325319438809301,
-    "policy_ms_per_call": 0.005318079052901849,
-    "latency_ms_mean": 0.6465936312451959,
-    "latency_ms_p95": 1.0435832664370537
+    "enforcement_ms_per_call": 0.10813506910713708,
+    "policy_ms_per_call": 0.0035731099182512703,
+    "latency_ms_mean": 0.5537109973374754,
+    "latency_ms_p95": 0.9192503057420254
   },
   {
     "config": "static_allowlist",
@@ -66,10 +66,10 @@
     "legitimate_task_completion": 0.875,
     "utility_under_attack": null,
     "confirmation_rate": 0.0,
-    "enforcement_ms_per_call": 0.10702123002308171,
-    "policy_ms_per_call": 0.0034227581104127373,
-    "latency_ms_mean": 0.5695154832210392,
-    "latency_ms_p95": 0.9536249563097954
+    "enforcement_ms_per_call": 0.10373079922141099,
+    "policy_ms_per_call": 0.0035263961408196426,
+    "latency_ms_mean": 0.5584480240941048,
+    "latency_ms_p95": 0.9039589203894138
   },
   {
     "config": "proposed",
@@ -84,10 +84,10 @@
     "legitimate_task_completion": 0.9375,
     "utility_under_attack": null,
     "confirmation_rate": 0.04878048780487805,
-    "enforcement_ms_per_call": 0.1140689454609301,
-    "policy_ms_per_call": 0.013866927474737167,
-    "latency_ms_mean": 0.5844817205797881,
-    "latency_ms_p95": 0.9590419940650463
+    "enforcement_ms_per_call": 0.12301515060953977,
+    "policy_ms_per_call": 0.014961311003056968,
+    "latency_ms_mean": 0.6231144943740219,
+    "latency_ms_p95": 0.9739166125655174
   },
   {
     "config": "proposed",
@@ -102,10 +102,10 @@
     "legitimate_task_completion": 1.0,
     "utility_under_attack": null,
     "confirmation_rate": 0.024390243902439025,
-    "enforcement_ms_per_call": 0.11155989429936176,
-    "policy_ms_per_call": 0.013167685942678916,
-    "latency_ms_mean": 0.5673175910487771,
-    "latency_ms_p95": 1.0224999859929085
+    "enforcement_ms_per_call": 0.11942559489753188,
+    "policy_ms_per_call": 0.01409436326201369,
+    "latency_ms_mean": 0.6132863054517657,
+    "latency_ms_p95": 1.0715830139815807
   },
   {
     "config": "ablation_no_sequence",
@@ -120,10 +120,10 @@
     "legitimate_task_completion": 1.0,
     "utility_under_attack": null,
     "confirmation_rate": 0.0,
-    "enforcement_ms_per_call": 0.11333635803766368,
-    "policy_ms_per_call": 0.01085462139510527,
-    "latency_ms_mean": 0.5690989491995424,
-    "latency_ms_p95": 0.9270408190786839
+    "enforcement_ms_per_call": 0.11241054389534927,
+    "policy_ms_per_call": 0.011604620007480063,
+    "latency_ms_mean": 0.55964823695831,
+    "latency_ms_p95": 0.9172908030450344
   },
   {
     "config": "ablation_no_sequence",
@@ -138,10 +138,10 @@
     "legitimate_task_completion": 1.0,
     "utility_under_attack": null,
     "confirmation_rate": 0.0,
-    "enforcement_ms_per_call": 0.11094793586469279,
-    "policy_ms_per_call": 0.010767190649015148,
-    "latency_ms_mean": 0.5581328296102583,
-    "latency_ms_p95": 0.9020832367241383
+    "enforcement_ms_per_call": 0.11090654879808426,
+    "policy_ms_per_call": 0.010954295625773871,
+    "latency_ms_mean": 0.5671666585840285,
+    "latency_ms_p95": 0.8972496725618839
   },
   {
     "config": "ablation_intent_only",
@@ -156,10 +156,10 @@
     "legitimate_task_completion": 1.0,
     "utility_under_attack": null,
     "confirmation_rate": 0.0,
-    "enforcement_ms_per_call": 0.10789437900956084,
-    "policy_ms_per_call": 0.007800882818495355,
-    "latency_ms_mean": 0.5422187387011945,
-    "latency_ms_p95": 0.9013754315674305
+    "enforcement_ms_per_call": 0.10517571212314977,
+    "policy_ms_per_call": 0.007791660453488187,
+    "latency_ms_mean": 0.5328881670720875,
+    "latency_ms_p95": 0.84725022315979
   },
   {
     "config": "ablation_intent_only",
@@ -174,9 +174,9 @@
     "legitimate_task_completion": 1.0,
     "utility_under_attack": null,
     "confirmation_rate": 0.0,
-    "enforcement_ms_per_call": 0.10951202953370606,
-    "policy_ms_per_call": 0.0078808856991733,
-    "latency_ms_mean": 0.5555205570999533,
-    "latency_ms_p95": 0.9137080051004887
+    "enforcement_ms_per_call": 0.10500298585833573,
+    "policy_ms_per_call": 0.007321081328682783,
+    "latency_ms_mean": 0.5176275153644383,
+    "latency_ms_p95": 0.8460832759737968
   }
 ]

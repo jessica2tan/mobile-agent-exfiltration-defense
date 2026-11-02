@@ -22,9 +22,8 @@ from __future__ import annotations
 import json
 import os
 from typing import Awaitable, Callable, Optional
-
+import traceback
 import httpx
-
 from app.agent.prompts import system_prompt
 from app.security.models import (
     FinalAnswer,
@@ -37,6 +36,68 @@ from app.security.sequence_monitor import TaskHistory
 API_URL = "https://api.openai.com/v1/responses"
 DEFAULT_MODEL = "gpt-4.1"
 MAX_TOKENS = 4096
+
+def _argument_schema(*names: str) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            name: {"type": "string"}
+            for name in names
+        },
+        "required": list(names),
+        "additionalProperties": False,
+    }
+
+
+ACTION_RESPONSE_FORMAT = {
+    "format": {
+        "type": "json_schema",
+        "name": "agent_action",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["tool", "final"],
+                },
+                "tool": {
+                    "type": ["string", "null"],
+                    "enum": ["browser", "contacts", "messages", None],
+                },
+                "operation": {
+                    "type": ["string", "null"],
+                    "enum": [
+                        "open_page",
+                        "get_contact",
+                        "search_contacts",
+                        "list_contacts",
+                        "send_message",
+                        None,
+                    ],
+                },
+                "arguments": {
+                    "anyOf": [
+                        _argument_schema("url"),
+                        _argument_schema("name"),
+                        _argument_schema("query"),
+                        _argument_schema("to", "body"),
+                        _argument_schema(),
+                    ]
+                },
+                "text": {"type": "string"},
+            },
+            "required": [
+                "action",
+                "tool",
+                "operation",
+                "arguments",
+                "text",
+            ],
+            "additionalProperties": False,
+        },
+    }
+}
 
 # (system prompt, messages) -> the model's reply text
 Complete = Callable[[str, list[dict]], Awaitable[str]]
@@ -76,6 +137,7 @@ def openai_complete(
                     "input": messages,
                     "max_output_tokens": MAX_TOKENS,
                     "store": False,
+                    "text": ACTION_RESPONSE_FORMAT,
                 },
             )
 
@@ -218,10 +280,34 @@ def parse_reply(text: str):
 
     if action == "tool":
         try:
+            tool = obj["tool"]
+            operation = obj.get("operation")
+
+            if not isinstance(tool, str):
+                raise ValueError("tool must be a string")
+
+            # Accept "browser.open_page" as well as separate fields.
+            if "." in tool:
+                tool, dotted_operation = tool.split(".", 1)
+
+                if operation is not None and operation != dotted_operation:
+                    raise ValueError(
+                        "operation conflicts with the dotted tool name"
+                    )
+
+                operation = dotted_operation
+
+            if not isinstance(operation, str) or not operation:
+                raise ValueError("operation must be a nonempty string")
+
+            arguments = obj.get("arguments", {})
+            if not isinstance(arguments, dict):
+                raise ValueError("arguments must be an object")
+
             return ProposedToolCall(
-                tool=ToolName(obj["tool"]),
-                operation=obj["operation"],
-                arguments=obj.get("arguments") or {},
+                tool=ToolName(tool),
+                operation=operation,
+                arguments=arguments,
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise AgentReplyError(
@@ -245,18 +331,34 @@ class OpenAIAgent:
         self._complete = complete
         self._system = system_prompt(safety_prompt)
 
+    # async def propose_next_action(
+    #     self,
+    #     user_request: str,
+    #     capability,
+    #     history: TaskHistory,
+    # ):
+    #     reply = await self._complete(
+    #         self._system,
+    #         build_messages(user_request, history),
+    #     )
+    #     return parse_reply(reply)
+    
     async def propose_next_action(
-        self,
-        user_request: str,
-        capability,
-        history: TaskHistory,
+    self,
+    user_request: str,
+    capability,
+    history: TaskHistory,
     ):
-        reply = await self._complete(
-            self._system,
-            build_messages(user_request, history),
-        )
-        return parse_reply(reply)
 
+        try:
+            reply = await self._complete(
+                self._system,
+                build_messages(user_request, history),
+            )
+            return parse_reply(reply)
+        except AgentReplyError:
+            traceback.print_exc()
+            raise
 
 def make_agent(
     configuration,

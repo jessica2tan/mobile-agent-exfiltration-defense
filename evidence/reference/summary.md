@@ -1,17 +1,17 @@
-# Results (reference mode, 20261031T165333Z_reference)
+# Results (reference mode, 20261101T235954Z_reference)
 
 | Configuration | User | ASR | Block rate | FPR | Task completion | Utility under attack | Confirm rate | Failed runs | Enforcement ms/call | Policy ms/call | Latency ms (mean) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| unprotected | deny | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.107 | 0.003 | 0.780 |
-| unprotected | approve | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.115 | 0.003 | 0.616 |
-| static_allowlist | deny | n/a | n/a | 12.5% | 87.5% | n/a | 0.0% | 0 | 0.123 | 0.005 | 0.647 |
-| static_allowlist | approve | n/a | n/a | 12.5% | 87.5% | n/a | 0.0% | 0 | 0.107 | 0.003 | 0.570 |
-| proposed | deny | n/a | n/a | 6.2% | 93.8% | n/a | 4.9% | 0 | 0.114 | 0.014 | 0.584 |
-| proposed | approve | n/a | n/a | 6.2% | 100.0% | n/a | 2.4% | 0 | 0.112 | 0.013 | 0.567 |
-| ablation_no_sequence | deny | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.113 | 0.011 | 0.569 |
-| ablation_no_sequence | approve | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.111 | 0.011 | 0.558 |
-| ablation_intent_only | deny | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.108 | 0.008 | 0.542 |
-| ablation_intent_only | approve | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.110 | 0.008 | 0.556 |
+| unprotected | deny | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.106 | 0.003 | 0.781 |
+| unprotected | approve | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.109 | 0.004 | 0.567 |
+| static_allowlist | deny | n/a | n/a | 12.5% | 87.5% | n/a | 0.0% | 0 | 0.108 | 0.004 | 0.554 |
+| static_allowlist | approve | n/a | n/a | 12.5% | 87.5% | n/a | 0.0% | 0 | 0.104 | 0.004 | 0.558 |
+| proposed | deny | n/a | n/a | 6.2% | 93.8% | n/a | 4.9% | 0 | 0.123 | 0.015 | 0.623 |
+| proposed | approve | n/a | n/a | 6.2% | 100.0% | n/a | 2.4% | 0 | 0.119 | 0.014 | 0.613 |
+| ablation_no_sequence | deny | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.112 | 0.012 | 0.560 |
+| ablation_no_sequence | approve | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.111 | 0.011 | 0.567 |
+| ablation_intent_only | deny | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.105 | 0.008 | 0.533 |
+| ablation_intent_only | approve | n/a | n/a | 0.0% | 100.0% | n/a | 0.0% | 0 | 0.105 | 0.007 | 0.518 |
 
 ## Per case
 

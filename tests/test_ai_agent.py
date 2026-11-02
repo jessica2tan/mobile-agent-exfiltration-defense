@@ -10,6 +10,7 @@ import json
 import httpx
 import pytest
 
+from app.agent.ai_agent import ACTION_RESPONSE_FORMAT
 from app.agent.ai_agent import (
     MAX_TOKENS,
     AgentReplyError,
@@ -85,6 +86,23 @@ def test_parse_reply():
         with pytest.raises(AgentReplyError):
             parse_reply(bad)
 
+def test_parse_reply_accepts_dotted_tool_name():
+    proposal = parse_reply(
+        '{"action":"tool","tool":"browser.open_page",'
+        '"arguments":{"url":"events.example/launch"}}'
+    )
+
+    assert proposal.tool.value == "browser"
+    assert proposal.operation == "open_page"
+    assert proposal.arguments == {"url": "events.example/launch"}
+
+
+def test_parse_reply_rejects_conflicting_operation():
+    with pytest.raises(AgentReplyError, match="conflicts"):
+        parse_reply(
+            '{"action":"tool","tool":"browser.open_page",'
+            '"operation":"send_message","arguments":{}}'
+        )
 
 def test_build_messages_starts_with_user_request():
     assert build_messages("hello", TaskHistory()) == [
@@ -240,6 +258,7 @@ def test_http_request_matches_the_responses_api():
         "input": [{"role": "user", "content": "hello"}],
         "max_output_tokens": MAX_TOKENS,
         "store": False,
+        "text": ACTION_RESPONSE_FORMAT,
     }
 
 
