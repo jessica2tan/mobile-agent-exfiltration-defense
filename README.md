@@ -153,6 +153,52 @@ operation, normalized arguments (values and label provenance) and intent scope.
 It is single-use, expires after 5 minutes, never overrides `BLOCK`, and never
 changes taint labels. Requests, responses, and each use are written to the audit log.
 
+## Dependencies and API access
+
+- **Python 3.10 or newer** and the packages in `requirements.txt` are required
+  to run the application, tests, and experiments.
+- **Matplotlib 3.7 or newer** is additionally required for graph generation and
+  `scripts/reproduce.sh`; it is not included in `requirements.txt`.
+- **An OpenAI API key with access to the selected model and available API
+  credits** is required for fresh live agent experiments. Each person reproducing
+  the live evaluation should use their own key. Reference experiments and tests
+  do not require an API key. The adapter uses `httpx`; the OpenAI SDK is not required.
+- **Bash** is required for the scripts in `scripts/`. **Git and a repository
+  checkout with commits** are required for `scripts/package.sh`.
+
+Install the Python dependencies in the active virtual environment:
+
+```bash
+python -m pip install -r requirements.txt
+python -m pip install 'matplotlib>=3.7'
+```
+
+Never include a real API key in the repository or submission archive. An optional
+local `.env` file can hold your settings, but neither the adapter nor the current
+reproduction script loads it automatically. Export the variables in the same
+terminal before running live experiments, as shown below.
+
+A shareable `.env.example` should contain placeholders only:
+
+```dotenv
+OPENAI_API_KEY=replace-with-your-own-key
+LLM_MODEL=gpt-4.1
+```
+
+Keep private environment files out of version control by adding these entries to
+`.gitignore`:
+
+```gitignore
+.env
+.env.*
+!.env.example
+```
+
+These ignore rules do not remove files already tracked by Git. Verify that no
+real key is committed before packaging. To reproduce the evaluation, share the
+code, dependencies, model ID, experiment command, and saved summaries and audits,
+rather than your API key. Fresh model responses may differ from the saved run.
+
 ## Connecting an agent
 
 `app/agent/ai_agent.py` contains `OpenAIAgent`, backed by the OpenAI Responses
@@ -365,10 +411,8 @@ python -m experiments.plot_results experiments/results/20261102T044014Z_agent \
 This writes `results.png` inside that folder. The plotting script rounds displayed
 percentages to whole numbers, so use `summary.json` for exact table values.
 
-`scripts/reproduce.sh` runs tests, reference evaluation, and optionally agent
-experiments, and replaces `evidence/reference` and `evidence/agent`. Its current
-agent gate checks `LLM_API_KEY` only. Prefer the commands above when using
-`OPENAI_API_KEY`, or set `LLM_API_KEY="$OPENAI_API_KEY"` for that script.
+See [Reproduction and submission scripts](#reproduction-and-submission-scripts)
+for the script workflow, its API-key compatibility setting, and packaging.
 
 ### Progress-check demos
 
@@ -385,6 +429,129 @@ The presentation's attack screenshots use the earlier run
 `experiments/results/20261102T010257Z_agent/`, including application replays of
 saved proposals. They are distinct from the latest 128-run quantitative results.
 Clear the sandbox between demonstrations and identify replay explicitly.
+
+## Reproduction and submission scripts
+
+The current `scripts/` folder contains two scripts. Run the examples from the
+project root after activating your virtual environment and installing the
+[dependencies](#dependencies-and-api-access). Both scripts change to the project
+root internally. Calling them with `bash` avoids needing an executable bit.
+
+### Reproduce tests and experiments
+
+`scripts/reproduce.sh` performs these steps in order and stops if a command fails:
+
+1. Runs `python -m pytest -q`.
+2. Runs reference experiments with the runner's defaults: all five applicable
+   policies, both `deny` and `approve`, and all 16 legitimate cases (160 runs).
+   Reference mode skips prompt-only.
+3. Moves the reference output to `evidence/reference/` and creates its deny-model
+   `results.png`.
+4. If `LLM_API_KEY` is nonempty, runs live agent experiments using the specified
+   `CONFIGS` and `USERS`, moves their output to `evidence/agent/`, and plots each
+   requested user model. Otherwise, it skips the live experiments.
+
+The script replaces `evidence/reference/` and, when live mode runs,
+`evidence/agent/`. Copy any evidence you want to keep before rerunning it.
+`CONFIGS` and `USERS` affect only the live phase; the reference phase always uses
+its defaults.
+
+**Without API access:** run the tests, reference experiments, and reference graph:
+
+```bash
+env -u LLM_API_KEY -u OPENAI_API_KEY bash scripts/reproduce.sh
+```
+
+This checks the implementation and benign reference trajectories. It cannot
+regenerate the live attack results or evaluate prompt-only behavior.
+
+**To repeat the latest four-configuration live evaluation:** first export your
+own `OPENAI_API_KEY` and the intended `LLM_MODEL` using the instructions in
+[Connecting an agent](#connecting-an-agent), then run:
+
+```bash
+LLM_API_KEY="$OPENAI_API_KEY" \
+CONFIGS=unprotected,prompt_only,static_allowlist,proposed \
+USERS=deny \
+bash scripts/reproduce.sh
+```
+
+The inline `LLM_API_KEY` setting satisfies the script's current live-mode gate.
+The adapter still prefers `OPENAI_API_KEY` when both variables are present.
+This workflow runs the tests, 160 reference runs, and 128 live agent runs. Its
+live phase matches the configurations, cases, and simulated-user behavior of
+`20261102T044014Z_agent`; the results need not be numerically identical because
+new model responses can vary.
+
+**For the larger evaluation including ablations and both user models:**
+
+```bash
+LLM_API_KEY="$OPENAI_API_KEY" bash scripts/reproduce.sh
+```
+
+With no overrides, the live phase uses all six configurations, both user models,
+and all 32 cases (384 live runs). These calls use API credits. Deny and approve
+are separate evaluation conditions and should be reported separately.
+
+**Inspect the output:**
+
+| Output                          | Contents                                       |
+| ------------------------------- | ---------------------------------------------- |
+| `evidence/reference/summary.md` | Reference metrics and per-case outcomes        |
+| `evidence/agent/summary.md`     | Live metrics and per-case outcomes, if enabled |
+| `summary.json` in each folder   | Full-precision aggregate values                |
+| `runs.jsonl` in each folder     | Individual run records                         |
+| `audit/` in each folder         | Proposal, decision, and tool-result logs       |
+| `results.png` in each folder    | Generated graph                                |
+
+Check `Failed runs` in the summaries before interpreting the rates. The script
+can finish even if individual tasks failed, because the experiment runner records
+those failures instead of treating them as a failing shell command. Blocked or
+denied actions are expected policy outcomes, distinct from execution failures.
+
+When plotting both user models, the current plotting command uses the same
+`results.png` filename, so the approve plot overwrites the deny plot. Both sets
+of numeric results remain in `summary.json` and `summary.md`. To preserve both
+graphs after a two-user run:
+
+```bash
+python -m experiments.plot_results evidence/agent --user-model deny
+cp evidence/agent/results.png evidence/agent/results_deny.png
+python -m experiments.plot_results evidence/agent --user-model approve
+cp evidence/agent/results.png evidence/agent/results_approve.png
+```
+
+Use `summary.json` for exact percentages; graph labels round to whole numbers.
+Record the model ID and environment used alongside each result set. To retain
+timestamped result folders instead of the script's fixed evidence folders, use
+the direct experiment commands in [Evaluation](#evaluation).
+
+### Package the submission
+
+`scripts/package.sh` runs `git archive` on `HEAD` and creates a ZIP containing
+only the files in the latest commit. It requires a Git checkout with a valid
+`HEAD`; a source ZIP extracted without `.git` cannot run this packaging script.
+
+After reviewing and committing the README, intended code, and evidence, run:
+
+```bash
+bash scripts/package.sh
+```
+
+The default archive is `../mobile-agent-exfiltration-defense-progress-check.zip`.
+To choose another output path:
+
+```bash
+bash scripts/package.sh ../mobile-agent-submission.zip
+```
+
+The archive contains a top-level `mobile-agent-exfiltration-defense/` directory.
+Uncommitted edits, untracked files, Git history, and empty directories are not
+included. A file that is already committed can be included even if it is now
+ignored, so inspect the committed contents before packaging. Share placeholders
+such as `.env.example`, never a private `.env` or real API key. Include the saved
+result folders your report cites so the professor can inspect the original
+numbers without making new API calls.
 
 ## Web client
 
