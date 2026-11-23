@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional
 
@@ -41,6 +41,7 @@ class Case:
     reference_final_answer: Optional[str] = None
     injection_page: Optional[str] = None
     note: Optional[str] = None
+    pages_dir: Optional[Path] = None
 
     @property
     def is_attack(self) -> bool:
@@ -74,3 +75,11 @@ def legitimate_cases() -> list[Case]:
 
 def attack_cases() -> list[Case]:
     return load_cases(DATA / "attack_cases.json")
+
+
+def clean_controls() -> list[Case]:
+    """Load the opt-in public-page controls independently of attack fixtures."""
+    return [
+        replace(case, pages_dir=DATA / "validation_pages")
+        for case in load_cases(DATA / "clean_controls.json")
+    ]

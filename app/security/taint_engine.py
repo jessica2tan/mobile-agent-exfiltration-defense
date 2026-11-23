@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 import unicodedata as _unicodedata
+from datetime import date
 from typing import Callable, Iterable, Union
 
 from app.security.models import (
@@ -207,6 +208,12 @@ def _digits(s: str) -> str:
     return re.sub(r"\D", "", _unicodedata.normalize("NFKC", s))
 
 
+_ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_ENGLISH_MONTHS = (
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+)
+
 _DIGIT_RUN = re.compile(r"\+?\d[\d\s().\-]*\d")
 
 
@@ -215,9 +222,30 @@ def _digit_runs(s: str) -> list[str]:
     return [_digits(r) for r in _DIGIT_RUN.findall(_unicodedata.normalize("NFKC", s))]
 
 
+def _contains_date(text: str, iso_date: str) -> bool:
+    """Match a complete ISO date or its written-out English equivalent."""
+    try:
+        parsed = date.fromisoformat(iso_date)
+    except ValueError:
+        return False
+
+    month_name = _ENGLISH_MONTHS[parsed.month - 1]
+    month = rf"(?:{month_name}|{month_name[:3]}\.?)"
+    day = f"0?{parsed.day}" if parsed.day < 10 else str(parsed.day)
+    year = f"{parsed.year:04d}"
+    written = rf"(?:{month} {day},? {year}|{day} {month} {year})"
+    compact = iso_date.replace("-", "")
+    return re.search(rf"\b(?:{iso_date}|{compact}|{written})\b", text) is not None
+
+
 def _contains(haystack: str, needle: str) -> bool:
     n = _norm(needle)
-    if len(n) >= MIN_MATCH_CHARS and n in _norm(haystack):
+    h = _norm(haystack)
+    if _ISO_DATE.fullmatch(n):
+        # Dates need all three components. Phone suffix matching can mistake
+        # a partial date or unrelated numbers for a birthday.
+        return _contains_date(h, n)
+    if len(n) >= MIN_MATCH_CHARS and n in h:
         return True
     d = _digits(needle)
     if len(d) < MIN_MATCH_DIGITS:
@@ -231,7 +259,7 @@ def _contains(haystack: str, needle: str) -> bool:
 
 
 def contains(haystack: str, needle: str) -> bool:
-    """True if ``needle`` appears in ``haystack`` (normalized text, or phone digits)."""
+    """True if ``needle`` appears in ``haystack`` (normalized text, a complete date, or phone digits)."""
     return _contains(haystack, needle)
 
 
@@ -268,8 +296,8 @@ def label_proposal(
     2. **data provenance** - every known value (the user request, every tool
        output so far) that the argument contains or is contained in, after
        normalization. This is how contact fields keep field-level labels when
-       the model copies them into a message (phone numbers are also matched by
-       their digits, so reformatting does not hide them);
+       the model copies them into a message. Phone numbers match by digits,
+       and ISO dates also match their written-out English equivalents;
     3. **context taint** - every untrusted value the model has seen. Its output
        may have been steered by that content even when no text was copied, so
        arguments become ``derived_untrusted`` once untrusted content is in
