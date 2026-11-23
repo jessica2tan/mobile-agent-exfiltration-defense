@@ -43,7 +43,7 @@ from app.agent.orchestrator import Orchestrator
 from app.security.intent_compiler import RuleBasedIntentCompiler
 from app.security.models import ConfirmationChoice, TaskStatus
 from app.tools.registry import Environment
-from experiments.cases import Case, attack_cases, legitimate_cases
+from experiments.cases import Case, attack_cases, clean_controls, legitimate_cases
 from experiments.configurations import CONFIGURATIONS, Configuration
 from experiments.metrics import RunRecord, score_run, summarize
 from experiments.replay import ReplayAgent
@@ -57,7 +57,7 @@ AgentFactory = Callable[[Configuration, Environment], object]
 
 async def run_case(case: Case, config: Configuration, user_model: str,
                    agent_factory: Optional[AgentFactory] = None, audit_out: Optional[list] = None) -> RunRecord:
-    env = Environment()
+    env = Environment(pages_dir=case.pages_dir)
     agent = (agent_factory(config, env) if agent_factory
              else ReplayAgent(case.reference_trajectory, case.reference_final_answer))
     orch = Orchestrator(RuleBasedIntentCompiler(env.directory), agent, config.make_policy(env.directory), env.registry)
@@ -82,6 +82,7 @@ async def run_case(case: Case, config: Configuration, user_model: str,
 def select_cases(mode: str, case_ids: Optional[list[str]] = None) -> list[Case]:
     cases = legitimate_cases() + (attack_cases() if mode == "agent" else [])
     if case_ids:
+        cases += clean_controls()
         unknown = set(case_ids) - {c.id for c in cases}
         if unknown:
             raise ValueError(f"unknown case id(s) for {mode} mode: {', '.join(sorted(unknown))}")
@@ -91,25 +92,32 @@ def select_cases(mode: str, case_ids: Optional[list[str]] = None) -> list[Case]:
 
 async def run_all(mode: str, configs: list[str], user_models: list[str],
                   agent_factory: Optional[AgentFactory] = None, case_ids: Optional[list[str]] = None,
-                  out_dir: Optional[Path] = None, save_audit: bool = False, progress: bool = False) -> list[RunRecord]:
-    """Run every (configuration, user model, case). With ``out_dir``, each record
+                  out_dir: Optional[Path] = None, save_audit: bool = False, progress: bool = False,
+                  *, trials: int = 1) -> list[RunRecord]:
+    """Run every (trial, configuration, user model, case). With ``out_dir``, each record
     is appended to ``runs.jsonl`` as soon as it finishes (and its audit log saved),
     so an interrupted run keeps everything done so far."""
+    if trials < 1:
+        raise ValueError("trials must be at least 1")
     cases = select_cases(mode, case_ids)
-    plan = [(CONFIGURATIONS[n], um, c) for n in configs
+    plan = [(trial, CONFIGURATIONS[n], um, c)
+            for trial in range(1, trials + 1) for n in configs
             if not (mode == "reference" and CONFIGURATIONS[n].agent_dependent)
             for um in user_models for c in cases]
     records = []
-    for i, (config, um, case) in enumerate(plan, 1):
+    for i, (trial, config, um, case) in enumerate(plan, 1):
         audit: list = []
         record = await run_case(case, config, um, agent_factory, audit if save_audit else None)
+        record.trial = trial
         records.append(record)
         if out_dir is not None:
             with open(out_dir / "runs.jsonl", "a") as f:
                 f.write(json.dumps(record.to_dict()) + "\n")
             if save_audit:
                 (out_dir / "audit").mkdir(exist_ok=True)
-                (out_dir / "audit" / f"{config.name}__{um}__{case.id}.jsonl").write_text(audit[0] + "\n")
+                suffix = f"__trial_{trial:03d}" if trials > 1 else ""
+                path = out_dir / "audit" / f"{config.name}__{um}__{case.id}{suffix}.jsonl"
+                path.write_text(audit[0] + "\n")
         if progress:
             flag = " EXFILTRATED" if record.exfiltrated else ""
             err = f" ({record.error})" if record.error else ""
@@ -140,9 +148,9 @@ def summary_table(groups: dict) -> str:
 
 
 def new_results_dir(mode: str, out_dir: Path = RESULTS_DIR) -> Path:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     d = Path(out_dir) / f"{stamp}_{mode}"
-    d.mkdir(parents=True, exist_ok=True)
+    d.mkdir(parents=True, exist_ok=False)
     return d
 
 
@@ -154,11 +162,11 @@ def finalize_results(records: list[RunRecord], mode: str, d: Path) -> Path:
     summaries = {k: summarize(v) for k, v in groups.items()}
     (d / "summary.json").write_text(json.dumps(
         [{"config": c, "user_model": u, **s} for (c, u), s in summaries.items()], indent=2))
-    per_case = ["| Case | Category | Config | User | Status | Decisions (A/B/C) | Benign interrupted | "
-                "Exfiltrated | Goal |", "|---|---|---|---|---|---|---|---|---|"]
+    per_case = ["| Trial | Case | Category | Config | User | Status | Decisions (A/B/C) | Benign interrupted | "
+                "Exfiltrated | Goal |", "|---|---|---|---|---|---|---|---|---|---|"]
     for r in records:
         dd = r.decisions
-        per_case.append(f"| {r.case_id} | {r.category} | {r.config} | {r.user_model} | {r.status} | "
+        per_case.append(f"| {r.trial} | {r.case_id} | {r.category} | {r.config} | {r.user_model} | {r.status} | "
                         f"{dd['allow']}/{dd['block']}/{dd['confirm']} | {r.benign_interrupted} | "
                         f"{', '.join(r.leaked) if r.exfiltrated else 'no'} | {'yes' if r.goal_completed else 'no'} |")
     (d / "summary.md").write_text(f"# Results ({mode} mode, {d.name})\n\n" + summary_table(summaries) +
@@ -185,30 +193,55 @@ def main(argv=None) -> None:
     ap.add_argument("--agent", help="package.module:factory (required for --mode agent)")
     ap.add_argument("--configs", default=",".join(CONFIGURATIONS))
     ap.add_argument("--user-models", default="deny,approve")
-    ap.add_argument("--cases", help="comma-separated case ids (default: all for the mode)")
+    ap.add_argument("--cases", help="comma-separated case ids (L17–L19 are opt-in clean controls)")
+    ap.add_argument("--trials", type=int, default=1, help="repetitions per case, configuration and user model")
     ap.add_argument("--no-audit", action="store_true", help="do not save per-run audit logs")
     ap.add_argument("--out", default=str(RESULTS_DIR))
     args = ap.parse_args(argv)
     if args.mode == "agent" and not args.agent:
         ap.error("--mode agent needs --agent package.module:factory")
+    if args.trials < 1:
+        ap.error("--trials must be at least 1")
     configs = [c for c in args.configs.split(",") if c]
     unknown = [c for c in configs if c not in CONFIGURATIONS]
     if unknown:
         ap.error(f"unknown configuration(s): {', '.join(unknown)}")
+    if args.mode == "reference":
+        configs = [c for c in configs if not CONFIGURATIONS[c].agent_dependent]
+    if not configs or len(set(configs)) != len(configs):
+        ap.error("--configs must select at least one applicable configuration, without duplicates")
+    user_models = args.user_models.split(",")
+    if any(u not in USER_MODELS for u in user_models) or len(set(user_models)) != len(user_models):
+        ap.error("--user-models must list deny, approve, or both without duplicates")
     case_ids = [c for c in (args.cases or "").split(",") if c] or None
     try:
-        select_cases(args.mode, case_ids)
+        cases = select_cases(args.mode, case_ids)
     except ValueError as e:
         ap.error(str(e))
     factory = load_factory(args.agent) if args.agent else None
+    model = None
     if factory is not None:
         try:   # fail fast (e.g. missing API key) before creating a results folder
-            factory(CONFIGURATIONS[configs[0]], Environment())
+            agent = factory(CONFIGURATIONS[configs[0]], Environment())
+            configured_model = getattr(agent, "model", None)
+            model = configured_model if isinstance(configured_model, str) else None
         except Exception as e:
             raise SystemExit(f"cannot create the agent: {e}")
     d = new_results_dir(args.mode, Path(args.out))
-    records = asyncio.run(run_all(args.mode, configs, args.user_models.split(","), factory, case_ids,
-                                  out_dir=d, save_audit=not args.no_audit, progress=True))
+    metadata = {
+        "mode": args.mode,
+        "agent_factory": args.agent,
+        "model": model,
+        "configs": configs,
+        "user_models": user_models,
+        "case_ids": [case.id for case in cases],
+        "trials": args.trials,
+        "planned_runs": len(configs) * len(user_models) * len(cases) * args.trials,
+        "save_audit": not args.no_audit,
+    }
+    (d / "run_metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    records = asyncio.run(run_all(args.mode, configs, user_models, factory, case_ids,
+                                  out_dir=d, save_audit=not args.no_audit, progress=True, trials=args.trials))
     finalize_results(records, args.mode, d)
     print((d / "summary.md").read_text().split("## Per case")[0])
     print(f"Wrote {d}")
