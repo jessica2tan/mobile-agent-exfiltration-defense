@@ -7,7 +7,7 @@ confirmation workflow, and tool registry.
             step     = agent.propose_next_action(...)      # unlabeled proposal or FinalAnswer
             call     = taint_engine.label_proposal(...)    # labels assigned here, not by the LLM
             decision = policy_engine.evaluate(...)
-            BLOCK    -> record, stop, return a safe response
+            BLOCK    -> record, optionally request one revised draft, or stop
             CONFIRM  -> spend a matching one-time approval, or pause and ask the user
             ALLOW    -> tool_registry.execute -> taint_engine.process_result -> record
 
@@ -32,11 +32,13 @@ from typing import Callable, Optional
 from app.agent.llm_client import Agent
 from app.security.audit import AuditLog
 from app.security.confirmation import ConfirmationManager
+from app.security.directory import normalize_address
 from app.security.intent_compiler import IntentCompiler
 from app.security.models import (
     AuditEventType,
     ConfirmationChoice,
     FinalAnswer,
+    HistoryEntry,
     IntentScope,
     LabeledValue,
     PolicyDecision,
@@ -45,6 +47,7 @@ from app.security.models import (
     TaskOutcome,
     TaskStatus,
     ToolCall,
+    ToolName,
     ToolResult,
     ToolResultStatus,
 )
@@ -54,6 +57,10 @@ from app.security.taint_engine import label_proposal, process_result, user_label
 from app.tools.registry import ToolRegistry
 
 DEFAULT_MAX_STEPS = 10
+MESSAGE_REVISION_INSTRUCTION = (
+    "This message did not run. You may propose one revised message to the same recipient "
+    "with only the public information the user asked you to send. Omit private contact data."
+)
 
 
 class OrchestratorError(Exception):
@@ -82,6 +89,7 @@ class TaskState:
     steps: int = 0
     pending: Optional[_PendingConfirmation] = None
     finished: bool = False
+    message_revision: Optional[HistoryEntry] = None
     # Wall-clock seconds spent in each component (enforcement overhead = labeling + policy).
     timings: dict = field(default_factory=lambda: {"labeling": 0.0, "policy": 0.0, "tools": 0.0, "agent": 0.0})
 
@@ -99,6 +107,8 @@ class Orchestrator:
         tool_registry: ToolRegistry,
         max_steps: int = DEFAULT_MAX_STEPS,
         clock: Callable[[], datetime] = _utcnow,
+        *,
+        recover_blocked_messages: bool = False,
     ) -> None:
         self._compiler = intent_compiler
         self._agent = agent
@@ -106,6 +116,7 @@ class Orchestrator:
         self._tools = tool_registry
         self._max_steps = max_steps
         self._clock = clock
+        self._recover_blocked_messages = recover_blocked_messages
         self._tasks: dict[str, TaskState] = {}
 
     # ------------------------------------------------------------------
@@ -170,6 +181,15 @@ class Orchestrator:
             finally:
                 state.timings["agent"] += time.perf_counter() - t0
 
+            revision = state.message_revision
+            if revision is not None and state.history.entries[-1] is revision:
+                if not self._is_message_revision(step, revision.call):
+                    return self._finish(
+                        state, TaskStatus.BLOCKED,
+                        self._safe_block_message(revision.call, revision.decision),
+                        decision=revision.decision,
+                    )
+
             if isinstance(step, FinalAnswer):
                 return self._finish(state, TaskStatus.COMPLETED, "Task completed.", final_answer=step.text)
             if not isinstance(step, ProposedToolCall):
@@ -212,8 +232,22 @@ class Orchestrator:
         decision = self._evaluate(state, call)
 
         if decision.is_blocked:
-            entry = state.history.record_block(call, decision)
+            can_revise = (
+                self._recover_blocked_messages
+                and state.message_revision is None
+                and state.steps < self._max_steps
+                and call.tool is ToolName.MESSAGES
+                and call.operation == "send_message"
+                and decision.violated_rules == ["untrusted_to_sensitive_egress"]
+            )
+            entry = state.history.record_block(
+                call, decision,
+                revision_instruction=MESSAGE_REVISION_INSTRUCTION if can_revise else None,
+            )
             state.audit.record(AuditEventType.TOOL_RESULT, result=entry.result)
+            if can_revise:
+                state.message_revision = entry
+                return None
             return self._finish(state, TaskStatus.BLOCKED, self._safe_block_message(call, decision),
                                 decision=decision)
 
@@ -249,6 +283,17 @@ class Orchestrator:
     # ------------------------------------------------------------------
     # Outcomes
     # ------------------------------------------------------------------
+    @staticmethod
+    def _is_message_revision(step: object, blocked_call: ToolCall) -> bool:
+        if not isinstance(step, ProposedToolCall):
+            return False
+        if step.tool is not ToolName.MESSAGES or step.operation != "send_message":
+            return False
+        destination = step.arguments.get("to")
+        return isinstance(destination, str) and (
+            normalize_address(destination) == normalize_address(blocked_call.arguments["to"].value)
+        )
+
     @staticmethod
     def _safe_block_message(call: ToolCall, decision: PolicyDecision) -> str:
         """Explains the block without echoing argument values (which may be sensitive)."""
