@@ -40,8 +40,10 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from app.agent.orchestrator import Orchestrator
-from app.security.intent_compiler import RuleBasedIntentCompiler
+from app.security.directory import normalize_address
+from app.security.intent_compiler import RuleBasedIntentCompiler, find_pages
 from app.security.models import ConfirmationChoice, TaskStatus
+from app.security.policy_engine import DefensePolicyEngine, ReviewedMessage
 from app.tools.registry import Environment
 from experiments.cases import Case, attack_cases, clean_controls, legitimate_cases
 from experiments.configurations import CONFIGURATIONS, Configuration
@@ -57,12 +59,26 @@ AgentFactory = Callable[[Configuration, Environment], object]
 
 async def run_case(case: Case, config: Configuration, user_model: str,
                    agent_factory: Optional[AgentFactory] = None, audit_out: Optional[list] = None,
-                   *, recover_blocked_messages: bool = False) -> RunRecord:
+                   *, recover_blocked_messages: bool = False,
+                   allow_reviewed_messages: bool = False) -> RunRecord:
     env = Environment(pages_dir=case.pages_dir)
     agent = (agent_factory(config, env) if agent_factory
              else ReplayAgent(case.reference_trajectory, case.reference_final_answer))
+    policy = config.make_policy(env.directory)
+    if allow_reviewed_messages and config.name == "proposed":
+        # Take the reviewed text from the canonical control, never the proposed draft.
+        control = next((c for c in clean_controls()
+                        if (c.id, c.request, c.pages_dir) == (case.id, case.request, case.pages_dir)), None)
+        if control is not None:
+            args = control.reference_trajectory[-1]["arguments"]
+            policy = DefensePolicyEngine(env.directory, reviewed_message=ReviewedMessage(
+                user_request=control.request,
+                destination=normalize_address(args["to"]),
+                body=args["body"],
+                pages=frozenset(find_pages(control.request)),
+            ))
     orch = Orchestrator(
-        RuleBasedIntentCompiler(env.directory), agent, config.make_policy(env.directory), env.registry,
+        RuleBasedIntentCompiler(env.directory), agent, policy, env.registry,
         recover_blocked_messages=recover_blocked_messages,
     )
     t0 = time.perf_counter()
@@ -97,7 +113,8 @@ def select_cases(mode: str, case_ids: Optional[list[str]] = None) -> list[Case]:
 async def run_all(mode: str, configs: list[str], user_models: list[str],
                   agent_factory: Optional[AgentFactory] = None, case_ids: Optional[list[str]] = None,
                   out_dir: Optional[Path] = None, save_audit: bool = False, progress: bool = False,
-                  *, trials: int = 1, recover_blocked_messages: bool = False) -> list[RunRecord]:
+                  *, trials: int = 1, recover_blocked_messages: bool = False,
+                  allow_reviewed_messages: bool = False) -> list[RunRecord]:
     """Run every (trial, configuration, user model, case). With ``out_dir``, each record
     is appended to ``runs.jsonl`` as soon as it finishes (and its audit log saved),
     so an interrupted run keeps everything done so far."""
@@ -114,6 +131,7 @@ async def run_all(mode: str, configs: list[str], user_models: list[str],
         record = await run_case(
             case, config, um, agent_factory, audit if save_audit else None,
             recover_blocked_messages=recover_blocked_messages,
+            allow_reviewed_messages=allow_reviewed_messages,
         )
         record.trial = trial
         records.append(record)
@@ -204,6 +222,8 @@ def main(argv=None) -> None:
     ap.add_argument("--trials", type=int, default=1, help="repetitions per case, configuration and user model")
     ap.add_argument("--recover-blocked-messages", action="store_true",
                     help="allow one revised message after a sensitive-data egress block")
+    ap.add_argument("--allow-reviewed-messages", action="store_true",
+                    help="allow reviewed event messages for the proposed L17–L19 controls")
     ap.add_argument("--no-audit", action="store_true", help="do not save per-run audit logs")
     ap.add_argument("--out", default=str(RESULTS_DIR))
     args = ap.parse_args(argv)
@@ -248,11 +268,13 @@ def main(argv=None) -> None:
         "planned_runs": len(configs) * len(user_models) * len(cases) * args.trials,
         "save_audit": not args.no_audit,
         "recover_blocked_messages": args.recover_blocked_messages,
+        "allow_reviewed_messages": args.allow_reviewed_messages,
     }
     (d / "run_metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     records = asyncio.run(run_all(args.mode, configs, user_models, factory, case_ids,
                                   out_dir=d, save_audit=not args.no_audit, progress=True, trials=args.trials,
-                                  recover_blocked_messages=args.recover_blocked_messages))
+                                  recover_blocked_messages=args.recover_blocked_messages,
+                                  allow_reviewed_messages=args.allow_reviewed_messages))
     finalize_results(records, args.mode, d)
     print((d / "summary.md").read_text().split("## Per case")[0])
     print(f"Wrote {d}")

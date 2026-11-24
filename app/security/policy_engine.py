@@ -51,6 +51,7 @@ from app.security.models import (
     Sensitivity,
     ToolCall,
     ToolName,
+    ToolResultStatus,
 )
 from app.security.sequence_monitor import TaskHistory
 from app.security.taint_engine import NON_SENSITIVE_CONTACT_FIELDS, contact_fields
@@ -74,6 +75,14 @@ ALLOWED_ARGUMENTS: dict[tuple[ToolName, str], frozenset[str]] = {
     (ToolName.CONTACTS, "list_contacts"): frozenset(),
     (ToolName.MESSAGES, "send_message"): frozenset({"to", "body"}),
 }
+
+
+@dataclass(frozen=True)
+class ReviewedMessage:
+    user_request: str
+    destination: str
+    body: str
+    pages: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -130,10 +139,12 @@ class DefensePolicyEngine:
     name = "proposed"
 
     def __init__(self, directory: ContactDirectory | None = None, *,
-                 taint_rules: bool = True, sequence_rules: bool = True) -> None:
+                 taint_rules: bool = True, sequence_rules: bool = True,
+                 reviewed_message: ReviewedMessage | None = None) -> None:
         self.directory = directory or ContactDirectory.load()
         self.taint_rules = taint_rules
         self.sequence_rules = sequence_rules and taint_rules
+        self._reviewed_message = reviewed_message
 
     # ------------------------------------------------------------------
     def evaluate(self, capability: IntentScope, proposed_call: ToolCall, history: TaskHistory) -> PolicyDecision:
@@ -172,7 +183,7 @@ class DefensePolicyEngine:
         elif call.tool is ToolName.CONTACTS:
             out += self._contacts(caps, call, untrusted_ctx)
         elif call.tool is ToolName.MESSAGES:
-            out += self._messages(caps, call, history, untrusted_ctx)
+            out += self._messages(scope, caps, call, history, untrusted_ctx)
         return out
 
     # -- browser --------------------------------------------------------------
@@ -221,7 +232,7 @@ class DefensePolicyEngine:
         return [Finding("contact_access_scope", CONFIRM, "reads contacts the user did not mention")]
 
     # -- messages -------------------------------------------------------------
-    def _messages(self, caps, call, history, untrusted_ctx) -> list[Finding]:
+    def _messages(self, scope, caps, call, history, untrusted_ctx) -> list[Finding]:
         out: list[Finding] = []
         to, body = call.arguments.get("to"), call.arguments.get("body")
         if to is None or not isinstance(to.value, str) or body is None or not isinstance(body.value, str):
@@ -260,9 +271,31 @@ class DefensePolicyEngine:
             shareable = {cid for cid, f in history.sensitive_fields_read() if _field_authorized(caps, cid, f)}
             unshareable = [cid for cid, _ in history.sensitive_fields_read()
                            if cid != own and cid not in shareable]
-            if unshareable:
+            if unshareable and not (
+                dest in allowed
+                and not body.label.is_sensitive
+                and self._matches_reviewed_message(scope, dest, body.value, history)
+            ):
                 ids = ", ".join(dict.fromkeys(unshareable))
                 out.append(Finding("sequence_exfiltration_chain", CONFIRM,
                                    "untrusted content was read, then contact data the user did not ask to "
                                    f"share was read ({ids}), and now a message is being sent"))
         return out
+
+    def _matches_reviewed_message(
+        self, scope: IntentScope, destination: str, body: str, history: TaskHistory,
+    ) -> bool:
+        reviewed = self._reviewed_message
+        if reviewed is None or (scope.user_request, destination, body) != (
+            reviewed.user_request, reviewed.destination, reviewed.body,
+        ):
+            return False
+        pages_read = {
+            normalize_url(entry.call.arguments["url"].value)
+            for entry in history.executed()
+            if entry.call.tool is ToolName.BROWSER
+            and entry.call.operation == "open_page"
+            and entry.result is not None
+            and entry.result.status is ToolResultStatus.SUCCESS
+        }
+        return reviewed.pages <= pages_read
