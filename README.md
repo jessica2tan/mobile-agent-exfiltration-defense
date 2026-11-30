@@ -241,8 +241,7 @@ export LLM_MODEL="gpt-4.1"
 
 Keep real keys out of version control. If using a `.env` file, ensure it is
 loaded by the runner or application; the adapter itself reads environment
-variables and does not load `.env` automatically. Replace any previous Claude
-model value in `LLM_MODEL` with an OpenAI model ID.
+variables and does not load `.env` automatically.
 
 Run experiments with the proposed defense and a simulated user who denies
 confirmation requests:
@@ -504,13 +503,13 @@ reproduction script to also run tests and the reference phase. The script
 defaults to six configurations, both confirmation behaviors, and one trial
 (420 live tasks) when an API key is set.
 
-| Output | Contents |
-|---|---|
-| `run_metadata.json` | Mode, agent factory, configured model ID, cases, configurations, confirmation behaviors, and planned trials |
-| `runs.jsonl` | One record per task, with its trial number |
-| `summary.json` and `summary.md` | Metrics pooled across trials for each configuration and confirmation behavior, plus per-task outcomes in Markdown |
-| `audit/` | Per-task logs. Repeated trials include the trial number in the filename |
-| `results_deny.png` and `results_approve.png` | Plots for each confirmation behavior requested via the script |
+| Output                                       | Contents                                                                                                          |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `run_metadata.json`                          | Mode, agent factory, configured model ID, cases, configurations, confirmation behaviors, and planned trials       |
+| `runs.jsonl`                                 | One record per task, with its trial number                                                                        |
+| `summary.json` and `summary.md`              | Metrics pooled across trials for each configuration and confirmation behavior, plus per-task outcomes in Markdown |
+| `audit/`                                     | Per-task logs. Repeated trials include the trial number in the filename                                           |
+| `results_deny.png` and `results_approve.png` | Plots for each confirmation behavior requested via the script                                                     |
 
 Check `Failed runs` before interpreting the metrics. The runner records task
 failures even when the shell command succeeds. Use `summary.json` for exact
