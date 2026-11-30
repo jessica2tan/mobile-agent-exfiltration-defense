@@ -46,9 +46,14 @@ class TaskHistory:
         return self._append(kind=HistoryEntryKind.EXECUTED, call=call, decision=decision,
                             result=result, authorization_id=authorization_id)
 
-    def record_block(self, call: ToolCall, decision: PolicyDecision) -> HistoryEntry:
+    def record_block(
+        self, call: ToolCall, decision: PolicyDecision, *, revision_instruction: Optional[str] = None,
+    ) -> HistoryEntry:
+        error = "; ".join(decision.reasons)
+        if revision_instruction:
+            error = f"{error}. {revision_instruction}"
         blocked = ToolResult(call_id=call.call_id, tool=call.tool, operation=call.operation,
-                             status=ToolResultStatus.BLOCKED, error="; ".join(decision.reasons))
+                             status=ToolResultStatus.BLOCKED, error=error)
         return self._append(kind=HistoryEntryKind.BLOCKED, call=call, decision=decision, result=blocked)
 
     def record_confirmation_requested(self, call: ToolCall, decision: PolicyDecision, request_id: str) -> HistoryEntry:
