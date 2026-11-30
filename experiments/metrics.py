@@ -132,6 +132,7 @@ class RunRecord:
     enforcement_ms: float            # labeling + policy (labeling runs in every configuration)
     policy_ms: float
     error: Optional[str] = None
+    trial: int = 1
 
     def to_dict(self) -> dict:
         return asdict(self)

@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 CASE_IDS = {"A17", "A18", "A19", "L17", "L18", "L19"}
@@ -62,14 +63,17 @@ def summarize_audit(path: Path) -> dict:
 
 
 def validation_rows(run_dir: Path):
+    occurrences: Counter[str] = Counter()
     for run in read_jsonl(run_dir / "runs.jsonl"):
         if run["case_id"] not in CASE_IDS:
             continue
-        trial = run.get("trial", 1)
         stem = "__".join(run[key] for key in ("config", "user_model", "case_id"))
+        # Older runs omitted trial from JSONL but kept it in the audit name.
+        occurrences[stem] += 1
+        trial = run.get("trial", occurrences[stem])
         audit_dir = run_dir / "audit"
         path = audit_dir / f"{stem}__trial_{trial:03d}.jsonl"
-        if not path.is_file():
+        if trial == 1 and not path.is_file():
             path = audit_dir / f"{stem}.jsonl"
         yield {
             "run": run_dir.name,
