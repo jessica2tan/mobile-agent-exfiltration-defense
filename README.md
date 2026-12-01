@@ -1,7 +1,7 @@
 # Mobile Agent Security
 
 **Preventing Contact-Data Exfiltration in Mobile AI Agents Using Taint Propagation and Intent-Bound Authorization**  
-Jessica Tan · University of Colorado Denver · CSCI 4772/5772
+Jessica Tan · University of Colorado Denver · CSCI 5772
 
 This research prototype tests whether a deterministic security layer can limit
 contact-data disclosure by a model that browses pages, reads contacts, and
